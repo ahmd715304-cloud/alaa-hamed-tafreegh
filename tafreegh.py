@@ -216,13 +216,21 @@ def keywords(text, n=45):
 
 def write_index(st):
     """فهرس صغير يقرؤه البوت: عناوين، دورات، هاشتاجات، كلمات، وأرقام الرسائل."""
-    items = []
+    names = [o[0] for o in st.get("order", [])]
+    items, used = [], set()
     for vid, d in st["done"].items():
         m = d.get("msgs") or [0, 0, 0]
+        cs = course_list(st, vid)
+        ci, n = -1, 0
+        if cs and cs[0][0] in names:
+            ci, n = names.index(cs[0][0]), cs[0][1]
+            used.add(ci)
         items.append({"y": vid, "t": d.get("t", ""), "c": d.get("c", ""), "g": d.get("g", []),
                       "k": d.get("k", []), "v": m[0], "a": m[1], "x": m[2],
-                      "l": d.get("l", 0), "d": d.get("d", 0)})
-    Path("index.json").write_text(json.dumps({"chat": CHAT_ID, "store": STORE_ID, "items": items},
+                      "l": d.get("l", 0), "d": d.get("d", 0), "ci": ci, "n": n})
+    courses = [{"i": i, "name": names[i]} for i in range(len(names)) if i in used]
+    Path("index.json").write_text(json.dumps({"chat": CHAT_ID, "store": STORE_ID,
+                                              "courses": courses, "items": items},
                                              ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 

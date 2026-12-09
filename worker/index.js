@@ -69,35 +69,93 @@ function buttons(it) {
 }
 
 async function onText(env, chatId, text) {
-  if (/^\/start/.test(text)) {
-    return tg(env, "sendMessage", { chat_id: chatId, text:
-      "السلام عليكم ورحمة الله 🌿\nاكتب ما تبحث عنه، مثل: «أريد درساً في الخشوع» أو «عليّ صلوات فائتة كثيرة»، " +
-      "وأرسل لك أنسب دروس الشيخ علاء حامد صوتياً، وتحت كل درس تختار الفيديو 360 أو 1080 أو التفريغ." });
-  }
+  if (/^\/(start|menu)/.test(text) || text === "📚 تصفّح الدروس") return home(env, chatId);
   const db = await index(env);
   const ts = terms(text);
   const ranked = db.items.map(it => [score(it, ts), it]).filter(x => x[0] > 0)
     .sort((a, b) => b[0] - a[0]).slice(0, 25).map(x => x[1]);
   if (!ranked.length) {
     return tg(env, "sendMessage", { chat_id: chatId, text:
-      "لم أجد درساً قريباً من طلبك في الدروس المفرّغة حتى الآن. جرّب كلمات أخرى، والدروس تُضاف كل يوم إن شاء الله." });
+      "لم أجد درساً قريباً من طلبك في الدروس المفرّغة حتى الآن. جرّب كلمات أخرى، أو تصفّح الدروس بنفسك 👇\nوالدروس تُضاف كل يوم إن شاء الله.",
+      reply_markup: { inline_keyboard: [[{ text: "📚 تصفّح الدروس", callback_data: "H:0" }]] } });
   }
   await tg(env, "sendChatAction", { chat_id: chatId, action: "upload_voice" });
   const { pick, msg } = await choose(env, text, ranked);
-  if (msg) await tg(env, "sendMessage", { chat_id: chatId, text: msg });
+  await tg(env, "sendMessage", { chat_id: chatId, text: msg || "هذه أقرب دروس الشيخ لطلبك 🌿" });
   for (const it of pick) {
     await tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.chat, message_id: it.a,
       reply_markup: buttons(it) });
   }
 }
 
+const MENU_KB = { keyboard: [[{ text: "📚 تصفّح الدروس" }]], resize_keyboard: true, is_persistent: true,
+  input_field_placeholder: "🔎 اكتب ما تبحث عنه… (بحث بالذكاء الاصطناعي)" };
+
+async function home(env, chatId, editId) {
+  const db = await index(env);
+  const text = "السلام عليكم ورحمة الله 🌿\n\n🔎 *ابحث بالذكاء الاصطناعي:* اكتب ما تريد في الأسفل، مثل:\n" +
+    "«أريد درساً في الخشوع» أو «عليّ صلوات فائتة كثيرة»\nفيرسل لك أنسب دروس الشيخ علاء حامد صوتياً، " +
+    "وتحت كل درس: فيديو 360 أو 1080 أو التفريغ.\n\n📚 *أو تصفّح بنفسك:*";
+  const single = db.items.filter(x => x.ci < 0).length;
+  const kb = { inline_keyboard: [[{ text: `🎓 الدورات (${(db.courses || []).length})`, callback_data: "C:0" }],
+    [{ text: `🎤 المحاضرات والدروس المنفردة (${single})`, callback_data: "S:0" }]] };
+  if (editId) return tg(env, "editMessageText", { chat_id: chatId, message_id: editId, text, parse_mode: "Markdown", reply_markup: kb });
+  await tg(env, "sendMessage", { chat_id: chatId, text: "أهلاً بك 🌿", reply_markup: MENU_KB });
+  return tg(env, "sendMessage", { chat_id: chatId, text, parse_mode: "Markdown", reply_markup: kb });
+}
+
+function pager(list, page, size, mk, prefix, back) {
+  const pages = Math.max(1, Math.ceil(list.length / size));
+  page = Math.min(Math.max(0, page), pages - 1);
+  const rows = list.slice(page * size, page * size + size).map(x => [mk(x)]);
+  const nav = [];
+  if (page > 0) nav.push({ text: "→ السابق", callback_data: `${prefix}:${page - 1}` });
+  if (pages > 1) nav.push({ text: `${page + 1} / ${pages}`, callback_data: "noop" });
+  if (page < pages - 1) nav.push({ text: "التالي ←", callback_data: `${prefix}:${page + 1}` });
+  if (nav.length) rows.push(nav);
+  rows.push([{ text: "⬅️ رجوع", callback_data: back }]);
+  return { inline_keyboard: rows };
+}
+
+const short = (t, n = 55) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
+
+async function browse(env, chatId, msgId, data) {
+  const db = await index(env);
+  const p = data.split(":");
+  const edit = (text, kb) => tg(env, "editMessageText", { chat_id: chatId, message_id: msgId, text, reply_markup: kb });
+  if (p[0] === "H") return home(env, chatId, msgId);
+  if (p[0] === "C") {   // قائمة الدورات
+    const list = db.courses || [];
+    return edit("🎓 دورات الشيخ علاء حامد — اختر دورة:", pager(list, +p[1], 8,
+      c => ({ text: `📂 ${short(c.name)} (${db.items.filter(x => x.ci === c.i).length})`, callback_data: `L:${c.i}:0` }), "C", "H:0"));
+  }
+  if (p[0] === "L") {   // دروس دورة بالترتيب
+    const ci = +p[1], c = (db.courses || []).find(x => x.i === ci);
+    const list = db.items.filter(x => x.ci === ci).sort((a, b) => a.n - b.n);
+    return edit(`📂 ${c ? c.name : "الدورة"}\nاختر الدرس:`, pager(list, +p[2], 10,
+      it => ({ text: short(`${it.n ? "الدرس " + it.n + " — " : ""}${it.t}`), callback_data: "A:" + it.y }), `L:${ci}`, "C:0"));
+  }
+  if (p[0] === "S") {   // المحاضرات المنفردة، الأحدث أولاً
+    const list = db.items.filter(x => x.ci < 0).reverse();
+    return edit("🎤 المحاضرات والدروس المنفردة — اختر:", pager(list, +p[1], 10,
+      it => ({ text: "🎧 " + short(it.t), callback_data: "A:" + it.y }), "S", "H:0"));
+  }
+}
+
 async function onButton(env, cb) {
-  const [kind, vid] = String(cb.data || "").split(":");
+  const data = String(cb.data || "");
+  if (data === "noop") return tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+  if (/^[HCLS]:/.test(data)) {
+    await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+    return browse(env, cb.message.chat.id, cb.message.message_id, data);
+  }
+  const [kind, vid] = data.split(":");
   const db = await index(env);
   const it = db.items.find(x => x.y === vid);
   await tg(env, "answerCallbackQuery", { callback_query_id: cb.id, text: it ? "جارٍ الإرسال…" : "غير متاح" });
   if (!it) return;
   const chatId = cb.message.chat.id;
+  if (kind === "A") return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.chat, message_id: it.a, reply_markup: buttons(it) });
   if (kind === "l" && it.l) return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.store, message_id: it.l });
   if (kind === "v" && it.v) return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.chat, message_id: it.v });
   if (kind === "x" && it.x) return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.chat, message_id: it.x });
