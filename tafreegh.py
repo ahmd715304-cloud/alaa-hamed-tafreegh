@@ -97,22 +97,23 @@ def refresh_courses(st):
         if not name or not pl.get("id"):
             continue
         items = list_json("https://www.youtube.com/playlist?list=" + pl["id"])
-        for e in items.get("entries") or []:
-            if e and e.get("id"):
-                courses.setdefault(e["id"], [])
-                if name not in courses[e["id"]]:
-                    courses[e["id"]].append(name)
+        ents = [e for e in (items.get("entries") or []) if e and e.get("id")]
+        for i, e in enumerate(ents, 1):
+            lst = courses.setdefault(e["id"], [])
+            if all(c[0] != name for c in lst):
+                lst.append([name, i, len(ents)])
     if courses:
         st["courses"] = courses
         st["courses_at"] = time.time()
 
 
 def all_videos():
-    vids = []
-    for tab in ("/videos", "/streams"):
+    vids, seen = [], set()
+    for tab in ("/videos", "/streams", "/shorts"):
         data = list_json(CHANNEL_URL + tab)
         for e in data.get("entries") or []:
-            if e and e.get("id"):
+            if e and e.get("id") and e["id"] not in seen:
+                seen.add(e["id"])
                 vids.append({"id": e["id"], "title": e.get("title") or "",
                              "duration": int(e.get("duration") or 0)})
     return vids  # الأحدث أولاً
@@ -167,13 +168,20 @@ def transcribe(audio: Path) -> str:
     segs, _ = _model.transcribe(str(audio), language="ar", beam_size=5,
                                 vad_filter=True,
                                 initial_prompt="محاضرة دينية باللغة العربية للشيخ علاء حامد.")
-    lines = []
+    paras, buf, start = [], "", 0
     for s in segs:
-        m, sec = divmod(int(s.start), 60)
-        h, m = divmod(m, 60)
-        stamp = f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
-        lines.append(f"[{stamp}] {s.text.strip()}")
-    return "\n".join(lines)
+        if not buf:
+            start = int(s.start)
+        buf = (buf + " " + s.text.strip()).strip()
+        if len(buf) >= 220 and buf[-1:] in ".؟?!،":
+            paras.append(f"[{fmt_dur(start)}] {buf}")
+            buf = ""
+        elif len(buf) >= 400:
+            paras.append(f"[{fmt_dur(start)}] {buf}")
+            buf = ""
+    if buf:
+        paras.append(f"[{fmt_dur(start)}] {buf}")
+    return "\n\n".join(paras)
 
 
 def fmt_dur(sec):
@@ -195,13 +203,37 @@ def tg_client():
                   bot_token=os.environ["TAFREEGH_BOT_TOKEN"], in_memory=True)
 
 
-def build_caption(title, dur, course_tags, t_tags, date):
-    tags = " ".join([t for t in course_tags + t_tags + ["#الشيخ_علاء_حامد"] if t])
-    parts = [f"🎙 {title}", f"⏱ المدة: {fmt_dur(dur)}"]
+def course_list(st, vid):
+    out = []
+    for c in st["courses"].get(vid, []):
+        out.append(c if isinstance(c, list) else [c, 0, 0])
+    return out
+
+
+def build_caption(icon, title, dur, courses, t_tags, date):
+    parts = [f"{icon} {title}", ""]
+    for name, i, n in courses:
+        parts.append(f"📂 {name}" + (f" — الدرس {i} من {n}" if i else ""))
+    parts.append(f"⏱ المدة: {fmt_dur(dur)}")
     if date:
         parts.append(f"📅 {date[:4]}/{date[4:6]}/{date[6:]}")
-    parts.append(tags)
+    tags = [tag(c[0]) for c in courses] + t_tags + ["#الشيخ_علاء_حامد"]
+    parts += ["", " ".join(t for t in tags if t)]
     return "\n".join(parts)[:1000]
+
+
+def push_state(msg):
+    """يحفظ السجل بعد كل درس، فلا يُرسل درس مرتين حتى لو توقف التشغيل."""
+    run = lambda *a: subprocess.run(list(a), capture_output=True)
+    run("git", "add", str(STATE_FILE))
+    if run("git", "diff", "--cached", "--quiet").returncode == 0:
+        return
+    run("git", "commit", "-q", "-m", msg)
+    for _ in range(3):
+        run("git", "pull", "-q", "--rebase", "origin", "main")
+        if run("git", "push", "-q", "origin", "HEAD:main").returncode == 0:
+            return
+        time.sleep(3)
 
 
 def main():
@@ -230,17 +262,25 @@ def main():
                 title = (info.get("title") or v["title"]).strip()
                 dur = int(info.get("duration") or v["duration"] or 0)
                 text = transcribe(audio)
-                course_tags = [tag(c) for c in st["courses"].get(vid, [])]
+                courses = course_list(st, vid)
+                course_tags = [tag(c[0]) for c in courses]
                 t_tags = topic_tags(title, text, dur)
-                cap = build_caption(title, dur, course_tags, t_tags, info.get("upload_date", ""))
+                date = info.get("upload_date", "")
+                cap_v = build_caption("🎬", title, dur, courses, t_tags, date)
+                cap = build_caption("🎧", title, dur, courses, t_tags, date)
                 name = safe_name(title)
                 txt = WORK / f"{name}.txt"
-                txt.write_text(f"{title}\nالشيخ علاء حامد\nالمدة: {fmt_dur(dur)}\n"
-                               f"{' '.join(course_tags + t_tags)}\n\n{text}\n", encoding="utf-8")
+                head = [title, "الشيخ علاء حامد"]
+                head += [f"{c[0]}" + (f" — الدرس {c[1]} من {c[2]}" if c[1] else "") for c in courses]
+                head += [f"المدة: {fmt_dur(dur)}",
+                         "رابط الأصل: https://www.youtube.com/watch?v=" + vid,
+                         "تفريغ آلي قد يقع فيه خطأ، والمرجع هو التسجيل.",
+                         " ".join(course_tags + t_tags), "", "─" * 20, ""]
+                txt.write_text("\n".join(head) + text + "\n", encoding="utf-8")
                 m4a = WORK / f"{name}.m4a"
                 audio.rename(m4a)
                 # 1) الفيديو
-                m1 = app.send_video(chat, str(video), caption=cap, duration=dur,
+                m1 = app.send_video(chat, str(video), caption=cap_v, duration=dur,
                                     supports_streaming=True, file_name=f"{name}.mp4")
                 # 2) الصوتية تحته
                 m2 = app.send_audio(chat, str(m4a), caption=cap, duration=dur,
@@ -253,6 +293,8 @@ def main():
                 st["done"][vid] = {"t": title, "msgs": [m1.id, m2.id, m3.id]}
                 st["failed"].pop(vid, None)
                 sent += 1
+                save_state(st)
+                push_state("أُرسل: " + title[:60])
             except Exception as e:  # noqa
                 print("خطأ:", vid, e)
                 st["failed"][vid] = st["failed"].get(vid, 0) + 1
