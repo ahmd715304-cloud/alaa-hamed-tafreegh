@@ -1,0 +1,10 @@
+name = "alaa-hamed-bot"
+main = "index.js"
+compatibility_date = "2024-09-23"
+workers_dev = true
+
+[ai]
+binding = "AI"
+
+[vars]
+INDEX_URL = "https://raw.githubusercontent.com/www774475437-svg/alaa-hamed-tafreegh/main/index.json"

@@ -16,6 +16,8 @@ from pathlib import Path
 
 CHANNEL_URL = "https://www.youtube.com/@3laahamed"
 STATE_FILE = Path("state.json")
+CHAT_ID = int(os.environ.get("TAFREEGH_CHAT", "-1005663442549"))
+STORE_ID = int(os.environ.get("STORE_CHAT", "-1006007609385"))
 WORK = Path("/tmp/work")
 MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "1"))
 TIME_BUDGET = int(os.environ.get("TIME_BUDGET_MIN", "300")) * 60  # أقل من حد GitHub (6 ساعات)
@@ -176,6 +178,54 @@ def download(vid):
     return video, audio, info
 
 
+def make_light(video: Path) -> Path:
+    """نسخة خفيفة 360 للبوت (يختارها من يريد توفير البيانات)."""
+    out = WORK / "video360.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video),
+                    "-vf", "scale=-2:360", "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "28", "-c:a", "aac", "-b:a", "64k",
+                    "-movflags", "+faststart", str(out)], check=True)
+    return out
+
+
+# ---------- كلمات البحث للبوت (كلمات فقط، لا نص التفريغ) ----------
+STOP = set("""في من على الى إلى عن مع هذا هذه ذلك تلك الذي التي الذين اللي هو هي هم انا انت نحن كان كانت يكون
+ان أن إن او أو ثم لا ما لم لن قد كل بعض اي أي اذا إذا لو حتى بين عند عندما يعني يا ايه ده دي مش كده بس
+لكن ولكن لما فيه فيها منه منها عليه عليها له لها لهم به بها كيف ليه عشان علشان طب طيب يبقى خلاص اه ايوه
+والله الله صلى عليه وسلم قال يقول تعالى سبحانه رسول النبي احنا انتم هنا هناك كمان برضه جدا اوي""".split())
+
+
+def norm(w):
+    w = re.sub(r"[\u064B-\u0652\u0640]", "", w)
+    w = re.sub("[أإآ]", "ا", w).replace("ة", "ه").replace("ى", "ي")
+    return w
+
+
+def keywords(text, n=45):
+    words = re.findall(r"[\u0621-\u064A]{3,}", re.sub(r"\[[0-9:]+\]", " ", text))
+    cnt = {}
+    for w in words:
+        w = norm(w)
+        if w in STOP or len(w) < 3:
+            continue
+        if w.startswith("ال") and len(w) > 4:
+            w = w[2:]
+        cnt[w] = cnt.get(w, 0) + 1
+    return [w for w, _ in sorted(cnt.items(), key=lambda x: -x[1])[:n]]
+
+
+def write_index(st):
+    """فهرس صغير يقرؤه البوت: عناوين، دورات، هاشتاجات، كلمات، وأرقام الرسائل."""
+    items = []
+    for vid, d in st["done"].items():
+        m = d.get("msgs") or [0, 0, 0]
+        items.append({"y": vid, "t": d.get("t", ""), "c": d.get("c", ""), "g": d.get("g", []),
+                      "k": d.get("k", []), "v": m[0], "a": m[1], "x": m[2],
+                      "l": d.get("l", 0), "d": d.get("d", 0)})
+    Path("index.json").write_text(json.dumps({"chat": CHAT_ID, "store": STORE_ID, "items": items},
+                                             ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+
 # ---------- التفريغ ----------
 _model = None
 
@@ -245,7 +295,7 @@ def build_caption(icon, title, dur, courses, t_tags, date):
 def push_state(msg):
     """يحفظ السجل بعد كل درس، فلا يُرسل درس مرتين حتى لو توقف التشغيل."""
     run = lambda *a: subprocess.run(list(a), capture_output=True)
-    run("git", "add", str(STATE_FILE))
+    run("git", "add", str(STATE_FILE), "index.json")
     if run("git", "diff", "--cached", "--quiet").returncode == 0:
         return
     run("git", "commit", "-q", "-m", msg)
@@ -310,7 +360,21 @@ def main():
                 m3 = app.send_document(chat, str(txt), caption=f"📝 تفريغ: {title}\n"
                                        + " ".join(course_tags + t_tags)[:900],
                                        file_name=f"{name}.txt")
-                st["done"][vid] = {"t": title, "msgs": [m1.id, m2.id, m3.id]}
+                # 4) النسخة الخفيفة 360 في قناة المخزن (للبوت)
+                light_id = 0
+                try:
+                    light = make_light(video)
+                    ml = app.send_video(STORE_ID, str(light), caption=f"360 | {title}"[:1000],
+                                        duration=dur, supports_streaming=True,
+                                        file_name=f"{name} 360.mp4")
+                    light_id = ml.id
+                except Exception as e:  # noqa
+                    print("تعذّرت نسخة 360:", e)
+                cname = " — ".join(f"{c[0]} (الدرس {c[1]})" if c[1] else c[0] for c in courses)
+                st["done"][vid] = {"t": title, "msgs": [m1.id, m2.id, m3.id], "l": light_id,
+                                   "c": cname, "g": course_tags + t_tags, "d": dur,
+                                   "k": keywords(title + " " + text)}
+                write_index(st)
                 st["failed"].pop(vid, None)
                 sent += 1
                 save_state(st)

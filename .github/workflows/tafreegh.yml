@@ -46,6 +46,7 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TAFREEGH_BOT_TOKEN: ${{ secrets.TAFREEGH_BOT_TOKEN }}
           TAFREEGH_CHAT: "-1005663442549"
+          STORE_CHAT: "-1006007609385"
           MAX_PER_RUN: "4"
           TIME_BUDGET_MIN: "300"
         run: python tafreegh.py
@@ -53,6 +54,6 @@ jobs:
         if: always()
         run: |
           rm -f cookies.txt
-          git add state.json || true
+          git add state.json index.json || true
           git diff --cached --quiet || git commit -m "تحديث سجل التفريغات"
           for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 3; done || true
