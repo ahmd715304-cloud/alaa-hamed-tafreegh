@@ -98,6 +98,7 @@ async function home(env, chatId, editId) {
     "وتحت كل درس: فيديو 360 أو 1080 أو التفريغ.\n\n📚 *أو تصفّح بنفسك:*";
   const single = db.items.filter(x => x.ci < 0).length;
   const kb = { inline_keyboard: [[{ text: `🎓 الدورات (${(db.courses || []).length})`, callback_data: "C:0" }],
+    [{ text: "🏷 الأقسام: فقه، عقيدة، تزكية، ردود…", callback_data: "T:0" }],
     [{ text: `🎤 المحاضرات والدروس المنفردة (${single})`, callback_data: "S:0" }]] };
   if (editId) return tg(env, "editMessageText", { chat_id: chatId, message_id: editId, text, parse_mode: "Markdown", reply_markup: kb });
   await tg(env, "sendMessage", { chat_id: chatId, text: "أهلاً بك 🌿", reply_markup: MENU_KB });
@@ -117,6 +118,8 @@ function pager(list, page, size, mk, prefix, back) {
   return { inline_keyboard: rows };
 }
 
+const TOPICS = ["فقه", "عقيدة", "تزكية", "رقائق", "السيرة", "تفسير", "حديث", "ردود", "نصائح", "أسرة", "قصص", "رمضان", "مقاطع_قصيرة"];
+const inTopic = (it, t) => (it.g || []).includes("#" + t);
 const short = (t, n = 55) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
 
 async function browse(env, chatId, msgId, data) {
@@ -135,6 +138,17 @@ async function browse(env, chatId, msgId, data) {
     return edit(`📂 ${c ? c.name : "الدورة"}\nاختر الدرس:`, pager(list, +p[2], 10,
       it => ({ text: short(`${it.n ? "الدرس " + it.n + " — " : ""}${it.t}`), callback_data: "A:" + it.y }), `L:${ci}`, "C:0"));
   }
+  if (p[0] === "T") {   // الأقسام
+    const list = TOPICS.map((t, i) => ({ t, i, n: db.items.filter(x => inTopic(x, t)).length })).filter(x => x.n);
+    return edit("🏷 أقسام الدروس — اختر قسماً:", pager(list, +p[1], 12,
+      x => ({ text: `${x.t.replace("_", " ")} (${x.n})`, callback_data: `G:${x.i}:0` }), "T", "H:0"));
+  }
+  if (p[0] === "G") {   // دروس قسم
+    const t = TOPICS[+p[1]];
+    const list = db.items.filter(x => inTopic(x, t)).reverse();
+    return edit(`🏷 قسم ${t.replace("_", " ")} — اختر الدرس:`, pager(list, +p[2], 10,
+      it => ({ text: "🎧 " + short(it.t), callback_data: "A:" + it.y }), `G:${p[1]}`, "T:0"));
+  }
   if (p[0] === "S") {   // المحاضرات المنفردة، الأحدث أولاً
     const list = db.items.filter(x => x.ci < 0).reverse();
     return edit("🎤 المحاضرات والدروس المنفردة — اختر:", pager(list, +p[1], 10,
@@ -145,7 +159,7 @@ async function browse(env, chatId, msgId, data) {
 async function onButton(env, cb) {
   const data = String(cb.data || "");
   if (data === "noop") return tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
-  if (/^[HCLS]:/.test(data)) {
+  if (/^[HCLSTG]:/.test(data)) {
     await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
     return browse(env, cb.message.chat.id, cb.message.message_id, data);
   }
