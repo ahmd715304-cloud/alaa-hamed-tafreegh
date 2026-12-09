@@ -83,12 +83,20 @@ def list_json(url):
     if out.returncode != 0 and not out.stdout:
         print(out.stderr[-2000:])
         return {}
-    return json.loads(out.stdout or "{}")
+    try:
+        data = json.loads(out.stdout or "{}")
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        print("لا شيء في:", url, (out.stderr or "")[-300:])
+        return {}
+    return data
 
 
 def refresh_courses(st):
     """الدورات = قوائم التشغيل في القناة. يُحدَّث مرة كل يوم."""
-    if time.time() - st.get("courses_at", 0) < 86400 and st["courses"]:
+    old = any(v and not isinstance(v[0], list) for v in st["courses"].values())
+    if time.time() - st.get("courses_at", 0) < 86400 and st["courses"] and not old:
         return
     data = list_json(CHANNEL_URL + "/playlists")
     courses = {}
