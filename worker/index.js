@@ -1,11 +1,12 @@
 // بوت دروس الشيخ علاء حامد: يكتب المتابع طلبه، فيختار له الذكاء الاصطناعي
 // الدروس المناسبة من القناة ويرسل الصوتية، وتحتها أزرار الفيديو 360 / 1080 والتفريغ.
 
+const INDEX_URL = "https://raw.githubusercontent.com/www774475437-svg/alaa-hamed-tafreegh/main/index.json";
 let CACHE = { at: 0, data: null };
 
 async function index(env) {
   if (CACHE.data && Date.now() - CACHE.at < 10 * 60 * 1000) return CACHE.data;
-  const r = await fetch(env.INDEX_URL + "?t=" + Date.now(), { cf: { cacheTtl: 300 } });
+  const r = await fetch((env.INDEX_URL || INDEX_URL) + "?t=" + Date.now(), { cf: { cacheTtl: 300 } });
   if (r.ok) CACHE = { at: Date.now(), data: await r.json() };
   return CACHE.data || { items: [] };
 }
