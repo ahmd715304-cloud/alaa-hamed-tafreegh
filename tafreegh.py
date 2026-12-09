@@ -180,6 +180,23 @@ def download(vid):
     return video, audio, info
 
 
+def download_audio(vid):
+    """الصوت فقط: سريع وخفيف، والفيديو يُملأ لاحقاً عند الطلب."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    url = "https://www.youtube.com/watch?v=" + vid
+    r = subprocess.run(ytdlp_args() + ["-f", "bestaudio[ext=m4a]/bestaudio/best",
+                                       "-o", str(WORK / "src.%(ext)s"), "--write-info-json", url])
+    src = [f for f in WORK.glob("src.*") if not f.name.endswith(".json")]
+    if r.returncode != 0 or not src:
+        raise RuntimeError("تعذّر تنزيل الصوت")
+    info = json.loads((WORK / "src.info.json").read_text(encoding="utf-8"))
+    audio = WORK / "audio.m4a"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src[0]),
+                    "-vn", "-c:a", "aac", "-b:a", "64k", str(audio)], check=True)
+    src[0].unlink()
+    return audio, info
+
+
 def make_light(video: Path) -> Path:
     """نسخة خفيفة 360 للبوت (يختارها من يريد توفير البيانات)."""
     out = WORK / "video360.mp4"
@@ -228,8 +245,9 @@ def write_index(st):
             ci, n = names.index(cs[0][0]), cs[0][1]
             used.add(ci)
         items.append({"y": vid, "t": d.get("t", ""), "c": d.get("c", ""), "g": d.get("g", []),
-                      "k": d.get("k", []), "v": m[0], "a": m[1], "x": m[2],
-                      "l": d.get("l", 0), "d": d.get("d", 0), "ci": ci, "n": n})
+                      "k": d.get("k", []), "a": m[1], "x": m[2], "d": d.get("d", 0), "ci": ci, "n": n,
+                      **({"v": d["p"][0], "l": d["p"][1], "lc": CHAT_ID} if d.get("p") and d.get("vf")
+                         else {} if d.get("p") else {"v": m[0], "l": d.get("l", 0)})})
     courses = [{"i": i, "name": names[i]} for i in range(len(names)) if i in used]
     Path("index.json").write_text(json.dumps({"chat": CHAT_ID, "store": STORE_ID,
                                               "courses": courses, "items": items},
@@ -316,10 +334,46 @@ def push_state(msg):
         time.sleep(3)
 
 
+def fill(app, chat, st):
+    from pyrogram.types import InputMediaVideo
+    todo = [(vid, d) for vid, d in st["done"].items() if d.get("p") and not d.get("vf")]
+    print("أماكن فيديو تنتظر الملء:", len(todo))
+    for vid, d in todo:
+        if time.time() - START > TIME_BUDGET:
+            break
+        try:
+            video, audio, info = download(vid)
+            name = safe_name(d["t"])
+            app.edit_message_media(chat, d["p"][0], InputMediaVideo(
+                str(video), caption=d.get("cv", ""), duration=d.get("d", 0),
+                supports_streaming=True, file_name=f"{name}.mp4"))
+            light = make_light(video)
+            app.edit_message_media(chat, d["p"][1], InputMediaVideo(
+                str(light), caption=d.get("c3", ""), duration=d.get("d", 0),
+                supports_streaming=True, file_name=f"{name} 360.mp4"))
+            d["vf"] = 1
+            write_index(st)
+            save_state(st)
+            push_state("مُلئ الفيديو: " + d["t"][:60])
+        except Exception as e:  # noqa
+            print("تعذّر ملء:", vid, e)
+        finally:
+            subprocess.run(["rm", "-rf", str(WORK)])
+            time.sleep(5)
+
+
 def main():
     chat = os.environ["TAFREEGH_CHAT"]
     chat = int(chat) if chat.lstrip("-").isdigit() else chat
     st = load_state()
+    if os.environ.get("FILL") == "1":
+        app = tg_client()
+        app.start()
+        try:
+            fill(app, chat, st)
+        finally:
+            app.stop()
+        return
     refresh_courses(st)
     save_state(st)
     vids = all_videos()
@@ -338,7 +392,7 @@ def main():
             vid = v["id"]
             print("بدء:", vid, v["title"])
             try:
-                video, audio, info = download(vid)
+                audio, info = download_audio(vid)
                 title = (info.get("title") or v["title"]).strip()
                 dur = int(info.get("duration") or v["duration"] or 0)
                 text = transcribe(audio)
@@ -359,31 +413,28 @@ def main():
                 txt.write_text("\n".join(head) + text + "\n", encoding="utf-8")
                 m4a = WORK / f"{name}.m4a"
                 audio.rename(m4a)
-                # 1) الفيديو
-                m1 = app.send_video(chat, str(video), caption=cap_v, duration=dur,
-                                    supports_streaming=True, file_name=f"{name}.mp4")
-                # 2) الصوتية تحته
-                m2 = app.send_audio(chat, str(m4a), caption=cap, duration=dur,
+                cap360 = cap_v.replace("🎬", "🎬 360 |", 1)
+                # 1) مكان الفيديو 1080  2) مكان الفيديو 360  (يُملآن لاحقاً بالفيديو نفسه)
+                m1 = app.send_photo(chat, "assets/ph1080.jpg", caption=cap_v)
+                m2 = app.send_photo(chat, "assets/ph360.jpg", caption=cap360)
+                # 3) الصوتية
+                m3 = app.send_audio(chat, str(m4a), caption=cap, duration=dur,
                                     title=title[:60], performer="الشيخ علاء حامد",
                                     file_name=f"{name}.m4a")
-                # 3) التفريغ تحتها
-                m3 = app.send_document(chat, str(txt), caption=f"📝 تفريغ: {title}\n"
+                # 4) التفريغ
+                m4 = app.send_document(chat, str(txt), caption=f"📝 تفريغ: {title}\n"
                                        + " ".join(course_tags + t_tags)[:900],
                                        file_name=f"{name}.txt")
-                # 4) النسخة الخفيفة 360 في قناة المخزن (للبوت)
                 light_id = 0
-                try:
-                    light = make_light(video)
-                    ml = app.send_video(STORE_ID, str(light), caption=f"360 | {title}"[:1000],
-                                        duration=dur, supports_streaming=True,
-                                        file_name=f"{name} 360.mp4")
-                    light_id = ml.id
-                except Exception as e:  # noqa
-                    print("تعذّرت نسخة 360:", e)
+                m1 = type("M", (), {"id": m1.id})
+                m2_id = m2.id
+                m2 = m3
+                m3 = m4
                 cname = " — ".join(f"{c[0]} (الدرس {c[1]})" if c[1] else c[0] for c in courses)
                 st["done"][vid] = {"t": title, "msgs": [m1.id, m2.id, m3.id], "l": light_id,
                                    "c": cname, "g": course_tags + t_tags, "d": dur,
-                                   "k": keywords(title + " " + text)}
+                                   "k": keywords(title + " " + text),
+                                   "p": [m1.id, m2_id], "vf": 0, "cv": cap_v, "c3": cap360}
                 write_index(st)
                 st["failed"].pop(vid, None)
                 sent += 1

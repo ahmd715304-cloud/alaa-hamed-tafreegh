@@ -203,7 +203,7 @@ async function onButton(env, cb) {
   if (!it) return;
   const chatId = cb.message.chat.id;
   if (kind === "A") return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.chat, message_id: it.a, reply_markup: buttons(it) });
-  if (kind === "l" && it.l) return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.store, message_id: it.l });
+  if (kind === "l" && it.l) return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: it.lc || db.store, message_id: it.l });
   if (kind === "v" && it.v) return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.chat, message_id: it.v });
   if (kind === "x" && it.x) return tg(env, "copyMessage", { chat_id: chatId, from_chat_id: db.chat, message_id: it.x });
 }
