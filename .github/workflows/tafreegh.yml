@@ -15,7 +15,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,8 +47,8 @@ jobs:
           TAFREEGH_BOT_TOKEN: ${{ secrets.TAFREEGH_BOT_TOKEN }}
           TAFREEGH_CHAT: "-1005663442549"
           STORE_CHAT: "-1006007609385"
-          MAX_PER_RUN: "4"
-          TIME_BUDGET_MIN: "300"
+          MAX_PER_RUN: "40"
+          TIME_BUDGET_MIN: "240"
         run: python tafreegh.py
       - name: حفظ السجل فقط
         if: always()
