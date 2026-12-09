@@ -99,19 +99,21 @@ def refresh_courses(st):
     if time.time() - st.get("courses_at", 0) < 86400 and st["courses"] and not old:
         return
     data = list_json(CHANNEL_URL + "/playlists")
-    courses = {}
-    for pl in data.get("entries") or []:
+    courses, order = {}, []
+    for pl in reversed(data.get("entries") or []):  # الدورات الأقدم أولاً
         name = (pl.get("title") or "").strip()
         if not name or not pl.get("id"):
             continue
         items = list_json("https://www.youtube.com/playlist?list=" + pl["id"])
         ents = [e for e in (items.get("entries") or []) if e and e.get("id")]
+        order.append([name, [e["id"] for e in ents]])
         for i, e in enumerate(ents, 1):
             lst = courses.setdefault(e["id"], [])
             if all(c[0] != name for c in lst):
                 lst.append([name, i, len(ents)])
     if courses:
         st["courses"] = courses
+        st["order"] = order
         st["courses_at"] = time.time()
 
 
@@ -128,14 +130,24 @@ def all_videos():
 
 
 def pick_next(st, vids):
-    pending = [v for v in vids if v["id"] not in st["done"]
-               and st["failed"].get(v["id"], 0) < 3]
-    if not pending:
-        return []
-    # الجديد (آخر 15 فيديو) أولاً، ثم القديم من الأقدم إلى الأحدث
-    newest = [v for v in vids[:15] if v in pending]
-    rest = [v for v in reversed(pending) if v not in newest]
-    return newest + rest
+    """دورة كاملة بدروسها بالترتيب، ثم التي بعدها...
+    ثم ما ليس في دورة (محاضرات، خطب، مقاطع) من الأقدم إلى الأحدث.
+    لا يُترك درس أبداً: ما تعثّر 3 مرات يؤخَّر إلى آخر القائمة ويُعاد."""
+    info = {v["id"]: v for v in vids}
+    queue, seen = [], set()
+    for _name, ids in st.get("order", []):
+        for vid in ids:
+            if vid not in seen:
+                seen.add(vid)
+                queue.append(info.get(vid, {"id": vid, "title": "", "duration": 0}))
+    for v in reversed(vids):
+        if v["id"] not in seen:
+            seen.add(v["id"])
+            queue.append(v)
+    pending = [v for v in queue if v["id"] not in st["done"]]
+    ok = [v for v in pending if st["failed"].get(v["id"], 0) < 3]
+    late = [v for v in pending if st["failed"].get(v["id"], 0) >= 3]
+    return ok + late
 
 
 def download(vid):
