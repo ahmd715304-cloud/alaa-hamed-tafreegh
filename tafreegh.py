@@ -393,6 +393,7 @@ def main():
         return
     app = tg_client()
     app.start()
+    fill(app, chat, st)  # الدروس القديمة: يُملأ مكان الفيديو أولاً
     sent = 0
     try:
         for v in queue:
@@ -401,7 +402,7 @@ def main():
             vid = v["id"]
             print("بدء:", vid, v["title"])
             try:
-                audio, info = download_audio(vid)
+                video, audio, info = download(vid)
                 title = (info.get("title") or v["title"]).strip()
                 dur = int(info.get("duration") or v["duration"] or 0)
                 text = transcribe(audio)
@@ -423,9 +424,12 @@ def main():
                 m4a = WORK / f"{name}.m4a"
                 audio.rename(m4a)
                 cap360 = cap_v.replace("🎬", "🎬 360 |", 1)
-                # 1) مكان الفيديو 1080  2) مكان الفيديو 360  (يُملآن لاحقاً بالفيديو نفسه)
-                m1 = app.send_photo(chat, "assets/ph1080.jpg", caption=cap_v)
-                m2 = app.send_photo(chat, "assets/ph360.jpg", caption=cap360)
+                light = make_light(video)
+                # 1) الفيديو 1080  2) الفيديو 360  3) الصوتية  4) التفريغ — كلها معاً
+                m1 = app.send_video(chat, str(video), caption=cap_v, duration=dur,
+                                    supports_streaming=True, file_name=f"{name}.mp4")
+                m2 = app.send_video(chat, str(light), caption=cap360, duration=dur,
+                                    supports_streaming=True, file_name=f"{name} 360.mp4")
                 # 3) الصوتية
                 m3 = app.send_audio(chat, str(m4a), caption=cap, duration=dur,
                                     title=title[:60], performer="الشيخ علاء حامد",
@@ -443,7 +447,7 @@ def main():
                 st["done"][vid] = {"t": title, "msgs": [m1.id, m2.id, m3.id], "l": light_id,
                                    "c": cname, "g": course_tags + t_tags, "d": dur,
                                    "k": keywords(title + " " + text),
-                                   "p": [m1.id, m2_id], "vf": 0, "cv": cap_v, "c3": cap360}
+                                   "p": [m1.id, m2_id], "vf": 1, "cv": cap_v, "c3": cap360}
                 write_index(st)
                 st["failed"].pop(vid, None)
                 sent += 1
