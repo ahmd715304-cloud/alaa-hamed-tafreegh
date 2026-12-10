@@ -260,6 +260,67 @@ def download_pod(url):
     return audio
 
 
+# موقع «فقيه» (باحث سابقاً): فيه دروس الشيخ كلها بمعرّف يوتيوب نفسه، مع الصوت والتفريغ
+FQ = "https://faqieh.com/api/v1"
+
+
+def fq_open(url, timeout=120):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def faqieh_map():
+    out, page = {}, 1
+    try:
+        while page:
+            with fq_open(f"{FQ}/media?speaker_id=144&per_page=100&page={page}") as r:
+                j = json.loads(r.read().decode("utf-8"))
+            for m in j.get("data", []):
+                if m.get("platform_id"):
+                    out[m["platform_id"]] = m
+            page = (j.get("pagination") or {}).get("next_page")
+            time.sleep(1)
+    except Exception as e:  # noqa
+        print("تعذّر «فقيه»:", e)
+    print("دروس «فقيه»:", len(out))
+    return out
+
+
+def faqieh_get(m):
+    """يرجع (صوت m4a أو None، نص التفريغ أو "")."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    audio, text = None, ""
+    if m.get("has_audio") and m.get("audio_url"):
+        try:
+            src = WORK / "fq.webm"
+            with fq_open(m["audio_url"], 900) as r, open(src, "wb") as f:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+            audio = WORK / "audio.m4a"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+                            "-vn", "-c:a", "aac", "-b:a", "64k", str(audio)], check=True)
+            src.unlink()
+        except Exception as e:  # noqa
+            print("تعذّر صوت «فقيه»:", e)
+            audio = None
+    if m.get("has_transcript"):
+        for _ in range(8):
+            try:
+                with fq_open(f"{FQ}/media/{m['id']}/transcripts/ar/download.txt") as r:
+                    if r.status == 202:
+                        time.sleep(15)
+                        continue
+                    text = r.read().decode("utf-8").strip()
+                    break
+            except Exception as e:  # noqa
+                print("تعذّر تفريغ «فقيه»:", e)
+                time.sleep(10)
+    return audio, text
+
+
 def download_best(vid):
     """1080 إن أمكن (ومعه نسخة 360)، وإلا 360 وحدها، ويبقى مكان 1080 صورةً حتى يُملأ لاحقاً."""
     try:
@@ -342,7 +403,7 @@ def write_index(st):
     names = [o[0] for o in st.get("order", [])]
     items, used = [], set()
     for vid, d in st["done"].items():
-        if d.get("ph"):
+        if d.get("ph") and not d.get("tt"):
             continue  # لا صوت ولا تفريغ بعد
         m = d.get("msgs") or [0, 0, 0]
         cs = course_list(st, vid)
@@ -476,8 +537,45 @@ def fix_titles(app, chat, st, vids):
             print("تعذّر تعديل العنوان:", vid, e)
 
 
-def fill(app, chat, st):
+def fill(app, chat, st, fqm=None):
     from pyrogram.types import InputMediaVideo, InputMediaAudio, InputMediaDocument
+    # أولاً: أماكن الصوت والتفريغ «قريباً» تُملأ من موقع «فقيه» (بلا يوتيوب)
+    fq_todo = [(vid, d) for vid, d in st["done"].items()
+               if d.get("ph") and fqm and vid in fqm and not d.get("fqx")]
+    print("أماكن صوت/تفريغ تُملأ من «فقيه»:", len(fq_todo))
+    for vid, d in fq_todo:
+        if time.time() - START > TIME_BUDGET:
+            break
+        try:
+            audio, text = faqieh_get(fqm[vid])
+            name = safe_name(d["t"])
+            if text and not d.get("tt"):
+                txt = WORK / f"{name}.txt"
+                txt.write_text(d.get("hd", d["t"] + "\n\n") + text + "\n", encoding="utf-8")
+                app.edit_message_media(chat, d["msgs"][2], InputMediaDocument(
+                    str(txt), caption=d.get("ct", "")[:1024], file_name=f"{name}.txt"))
+                d["tt"] = 1
+                d["k"] = keywords(d["t"] + " " + text)
+                time.sleep(3)
+            if audio:
+                m4a = WORK / f"{name}.m4a"
+                audio.rename(m4a)
+                app.edit_message_media(chat, d["msgs"][1], InputMediaAudio(
+                    str(m4a), caption=d.get("ca", "")[:1024], duration=d.get("d", 0),
+                    title=d["t"][:60], performer="الشيخ علاء حامد", file_name=f"{name}.m4a"))
+                d["ph"] = 0
+            if not audio and not text:
+                d["fqx"] = 1  # لا شيء في «فقيه» لهذا الدرس
+                continue
+            d["src"] = "fq"
+            write_index(st)
+            save_state(st)
+            push_state("مُلئ الصوت والتفريغ: " + d["t"][:60])
+        except Exception as e:  # noqa
+            print("تعذّر ملء من «فقيه»:", vid, e)
+        finally:
+            subprocess.run(["rm", "-rf", str(WORK)])
+            time.sleep(5)
     todo = [(vid, d) for vid, d in st["done"].items()
             if d.get("p") and (not d.get("vf") or d.get("ph"))]
     print("أماكن فيديو تنتظر الملء:", len(todo))
@@ -492,17 +590,19 @@ def fill(app, chat, st):
                 break
             name = safe_name(d["t"])
             if d.get("ph"):  # الصوت والتفريغ كانا صورتين «قريباً»
-                text = transcribe(audio)
+                if not d.get("tt"):
+                    text = transcribe(audio)
+                    txt = WORK / f"{name}.txt"
+                    txt.write_text(d.get("hd", d["t"] + "\n\n") + text + "\n", encoding="utf-8")
+                    app.edit_message_media(chat, d["msgs"][2], InputMediaDocument(
+                        str(txt), caption=d.get("ct", ""), file_name=f"{name}.txt"))
+                    d["k"] = keywords(d["t"] + " " + text)
+                    d["tt"] = 1
                 m4a = WORK / f"{name}.m4a"
                 audio.rename(m4a)
-                txt = WORK / f"{name}.txt"
-                txt.write_text(d.get("hd", d["t"] + "\n\n") + text + "\n", encoding="utf-8")
                 app.edit_message_media(chat, d["msgs"][1], InputMediaAudio(
                     str(m4a), caption=d.get("ca", ""), duration=d.get("d", 0),
                     title=d["t"][:60], performer="الشيخ علاء حامد", file_name=f"{name}.m4a"))
-                app.edit_message_media(chat, d["msgs"][2], InputMediaDocument(
-                    str(txt), caption=d.get("ct", ""), file_name=f"{name}.txt"))
-                d["k"] = keywords(d["t"] + " " + text)
                 d["ph"] = 0
             if not d.get("v3"):
                 app.edit_message_media(chat, d["p"][1], InputMediaVideo(
@@ -535,7 +635,7 @@ def main():
         app = tg_client()
         app.start()
         try:
-            fill(app, chat, st)
+            fill(app, chat, st, faqieh_map())
         finally:
             app.stop()
         return
@@ -551,6 +651,7 @@ def main():
     else:
         vids = st.get("vids", [])
     pods = podcast_items()
+    fqm = faqieh_map()
     yt_ok = True
     print(f"عدد فيديوهات القناة: {len(vids)} — المُرسَل: {len(st['done'])}")
     queue = pick_next(st, vids)
@@ -560,7 +661,7 @@ def main():
     app = tg_client()
     app.start()
     fix_titles(app, chat, st, vids)  # ما نزل بالإنجليزي يُعدَّل إلى العربي
-    fill(app, chat, st)  # الدروس القديمة: يُملأ مكان الفيديو أولاً
+    fill(app, chat, st, fqm)  # الدروس القديمة: يُملأ مكان الفيديو أولاً
     sent = 0
     fails_in_row = 0
     try:
@@ -572,7 +673,7 @@ def main():
             try:
                 # المصدر: يوتيوب أولاً، ثم البودكاست (صوت)، وإلا أماكن «قريباً» لكل شيء
                 video = light = audio = None
-                info, mode = {}, "ph"
+                info, mode, ftext = {}, "ph", ""
                 if yt_ok:
                     try:
                         video, light, audio, info = download_best(vid)
@@ -581,6 +682,10 @@ def main():
                         print("يوتيوب لا يسمح الآن:", e)
                         yt_ok = False
                         subprocess.run(["rm", "-rf", str(WORK)])
+                if mode == "ph" and vid in fqm:  # موقع «فقيه»: الصوت والتفريغ بمعرّف يوتيوب نفسه
+                    audio, ftext = faqieh_get(fqm[vid])
+                    if audio or ftext:
+                        mode = "fq"
                 if mode == "ph":
                     pm = podcast_match(pods, v["title"], v["duration"])
                     if pm:
@@ -590,7 +695,7 @@ def main():
                 WORK.mkdir(parents=True, exist_ok=True)
                 title = (info.get("title") or v["title"]).strip()
                 dur = int(info.get("duration") or v["duration"] or 0)
-                text = transcribe(audio) if audio else ""
+                text = ftext or (transcribe(audio) if audio else "")
                 courses = course_list(st, vid)
                 course_tags = [tag(c[0]) for c in courses]
                 t_tags = topic_tags(title, text, dur)
@@ -623,14 +728,16 @@ def main():
                                         supports_streaming=True, file_name=f"{name} 360.mp4")
                 else:
                     m2 = app.send_photo(chat, "assets/ph360.jpg", caption=cap360)
+                # 3) الصوتية  4) التفريغ — وما لم يوجد بعدُ مكانه صورة «قريباً» تُملأ لاحقاً
                 if audio:
-                    # 3) الصوتية  4) التفريغ
                     m3 = app.send_audio(chat, str(m4a), caption=cap, duration=dur,
                                         title=title[:60], performer="الشيخ علاء حامد",
                                         file_name=f"{name}.m4a")
-                    m4 = app.send_document(chat, str(txt), caption=cap_t, file_name=f"{name}.txt")
-                else:  # لا صوت بعد: مكانان «قريباً» يُملآن لاحقاً، فيبقى الترتيب
+                else:
                     m3 = app.send_photo(chat, "assets/ph_audio.jpg", caption=cap)
+                if text:
+                    m4 = app.send_document(chat, str(txt), caption=cap_t, file_name=f"{name}.txt")
+                else:
                     m4 = app.send_photo(chat, "assets/ph_txt.jpg", caption=cap_t)
                 light_id = 0
                 m1 = type("M", (), {"id": m1.id})
@@ -642,7 +749,7 @@ def main():
                                    "c": cname, "g": course_tags + t_tags, "d": dur,
                                    "k": keywords(title + " " + text),
                                    "p": [m1.id, m2_id], "vf": 1 if video else 0, "v3": 1 if light else 0,
-                                   "ph": 0 if audio else 1, "src": mode, "cv": cap_v, "c3": cap360,
+                                   "ph": 0 if audio else 1, "tt": 1 if text else 0, "src": mode, "cv": cap_v, "c3": cap360,
                                    "ca": cap, "ct": cap_t, **({} if audio else {"hd": hd})}
                 write_index(st)
                 st["failed"].pop(vid, None)
