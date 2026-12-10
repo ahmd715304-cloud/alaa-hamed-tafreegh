@@ -14,6 +14,8 @@ import sys
 import time
 from pathlib import Path
 
+sys.stdout.reconfigure(line_buffering=True)
+
 CHANNEL_URL = "https://www.youtube.com/@3laahamed"
 STATE_FILE = Path("state.json")
 CHAT_ID = int(os.environ.get("TAFREEGH_CHAT", "-1005663442549"))
@@ -295,7 +297,10 @@ def safe_name(title):
 
 # ---------- تليجرام (الطريقة القوية: حتى 2 غيغابايت) ----------
 def tg_client():
-    from pyrogram import Client
+    from pyrogram import Client, utils
+    # قنوات تليجرام الجديدة أرقامها أكبر مما تعرفه هذه النسخة
+    utils.MIN_CHANNEL_ID = -1009999999999
+    utils.get_peer_type = lambda p: ("user" if p >= 0 else "channel" if str(p).startswith("-100") else "chat")
     return Client("tafreegh", api_id=int(os.environ["TG_API_ID"]),
                   api_hash=os.environ["TG_API_HASH"],
                   bot_token=os.environ["TAFREEGH_BOT_TOKEN"], in_memory=True)
