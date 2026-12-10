@@ -80,7 +80,9 @@ def save_state(st):
 
 # ---------- يوتيوب ----------
 def ytdlp_args():
-    a = ["yt-dlp", "--no-warnings", "--ignore-errors"]
+    # العناوين بالعربية الأصلية دائماً، لا ترجمة يوتيوب الإنجليزية
+    a = ["yt-dlp", "--no-warnings", "--ignore-errors",
+         "--extractor-args", "youtube:lang=ar", "--add-headers", "Accept-Language:ar"]
     if Path("cookies.txt").exists():
         a += ["--cookies", "cookies.txt"]
     return a
@@ -442,6 +444,38 @@ def push_state(msg):
         time.sleep(3)
 
 
+def has_ar(s):
+    return bool(re.search(r"[\u0621-\u064A]", s or ""))
+
+
+def fix_titles(app, chat, st, vids):
+    """ما نزل بعنوان إنجليزي: يُعدَّل نصّه في رسائله نفسها إلى العنوان العربي، بلا إعادة إرسال."""
+    ar = {v["id"]: v["title"] for v in vids if has_ar(v.get("title"))}
+    for vid, d in st["done"].items():
+        old, new = d.get("t", ""), ar.get(vid, "")
+        if not new or has_ar(old) or not old:
+            continue
+        try:
+            for key in ("cv", "c3", "ca", "ct", "hd"):
+                if d.get(key):
+                    d[key] = d[key].replace(old, new)
+            d.setdefault("ca", d.get("cv", "").replace("🎬", "🎧", 1))
+            d.setdefault("ct", f"📝 تفريغ: {new}\n" + " ".join(d.get("g", []))[:900])
+            ids = [(d["p"][0], "cv"), (d["p"][1], "c3"), (d["msgs"][1], "ca"), (d["msgs"][2], "ct")]
+            for mid, key in ids:
+                if d.get(key):
+                    app.edit_message_caption(chat, mid, d[key][:1024])
+                    time.sleep(3)
+            d["t"] = new
+            d["k"] = list(dict.fromkeys(keywords(new) + d.get("k", [])))
+            print("عُدّل العنوان:", new)
+            write_index(st)
+            save_state(st)
+            push_state("عنوان عربي: " + new[:60])
+        except Exception as e:  # noqa
+            print("تعذّر تعديل العنوان:", vid, e)
+
+
 def fill(app, chat, st):
     from pyrogram.types import InputMediaVideo, InputMediaAudio, InputMediaDocument
     todo = [(vid, d) for vid, d in st["done"].items()
@@ -525,6 +559,7 @@ def main():
         return
     app = tg_client()
     app.start()
+    fix_titles(app, chat, st, vids)  # ما نزل بالإنجليزي يُعدَّل إلى العربي
     fill(app, chat, st)  # الدروس القديمة: يُملأ مكان الفيديو أولاً
     sent = 0
     fails_in_row = 0
