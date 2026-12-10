@@ -379,6 +379,10 @@ def main():
         finally:
             app.stop()
         return
+    # درسان نزلا قبل وقتهما: تبقى رسائلهما الأولى، ويُرسلان مرة ثانية في مكانهما من الدورة
+    for v in ("VuCDORlNh9Q", "NCnzLjLEXCA"):
+        if v in st["done"] and v not in st.setdefault("early", {}):
+            st["early"][v] = st["done"].pop(v)
     refresh_courses(st)
     save_state(st)
     vids = all_videos()
