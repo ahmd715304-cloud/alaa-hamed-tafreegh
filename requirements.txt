@@ -1,4 +1,4 @@
-yt-dlp
+yt-dlp[default]
 faster-whisper
 pyrogram==2.0.106
 tgcrypto
