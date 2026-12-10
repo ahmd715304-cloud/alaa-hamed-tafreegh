@@ -43,8 +43,8 @@ jobs:
           if [ -n "$YT_COOKIES" ]; then printf '%s' "$YT_COOKIES" > cookies.txt; fi
       - name: هوية الحفظ
         run: |
-          git config user.name "www774475437-svg"
-          git config user.email "www774475437-svg@users.noreply.github.com"
+          git config user.name "ahmd715304-cloud"
+          git config user.email "367224776+ahmd715304-cloud@users.noreply.github.com"
       - name: التنزيل والتفريغ والإرسال
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
