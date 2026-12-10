@@ -395,6 +395,7 @@ def main():
     app.start()
     fill(app, chat, st)  # الدروس القديمة: يُملأ مكان الفيديو أولاً
     sent = 0
+    fails_in_row = 0
     try:
         for v in queue:
             if sent >= MAX_PER_RUN or time.time() - START > TIME_BUDGET:
@@ -451,11 +452,16 @@ def main():
                 write_index(st)
                 st["failed"].pop(vid, None)
                 sent += 1
+                fails_in_row = 0
                 save_state(st)
                 push_state("أُرسل: " + title[:60])
             except Exception as e:  # noqa
                 print("خطأ:", vid, e)
                 st["failed"][vid] = st["failed"].get(vid, 0) + 1
+                fails_in_row += 1
+                if fails_in_row >= 3:
+                    print("توقف: ثلاثة أخطاء متتالية (غالباً حظر يوتيوب). جدّد ملف الكوكيز.")
+                    break
             finally:
                 save_state(st)
                 subprocess.run(["rm", "-rf", str(WORK)])
