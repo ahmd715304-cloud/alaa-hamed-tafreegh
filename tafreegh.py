@@ -182,6 +182,30 @@ def download(vid):
     return video, audio, info
 
 
+def download_best(vid):
+    """1080 إن أمكن (ومعه نسخة 360)، وإلا 360 وحدها، ويبقى مكان 1080 صورةً حتى يُملأ لاحقاً."""
+    try:
+        video, audio, info = download(vid)
+        return video, make_light(video), audio, info
+    except Exception as e:  # noqa
+        print("لا 1080، نجرّب 360:", vid, e)
+    subprocess.run(["rm", "-rf", str(WORK)])
+    WORK.mkdir(parents=True, exist_ok=True)
+    url = "https://www.youtube.com/watch?v=" + vid
+    light = WORK / "video360.mp4"
+    r = subprocess.run(ytdlp_args() + ["-f", "bv*[height<=360]+ba/b[height<=360]/worst",
+                                       "--merge-output-format", "mp4",
+                                       "-o", str(WORK / "video360.%(ext)s"),
+                                       "--write-info-json", url])
+    if r.returncode != 0 or not light.exists():
+        raise RuntimeError("تعذّر تنزيل الفيديو ولو بجودة 360")
+    info = json.loads((WORK / "video360.info.json").read_text(encoding="utf-8"))
+    audio = WORK / "audio.m4a"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(light),
+                    "-vn", "-c:a", "aac", "-b:a", "64k", str(audio)], check=True)
+    return None, light, audio, info
+
+
 def download_audio(vid):
     """الصوت فقط: سريع وخفيف، والفيديو يُملأ لاحقاً عند الطلب."""
     WORK.mkdir(parents=True, exist_ok=True)
@@ -347,16 +371,18 @@ def fill(app, chat, st):
         if time.time() - START > TIME_BUDGET:
             break
         try:
-            video, audio, info = download(vid)
+            video, light, audio, info = download_best(vid)
             name = safe_name(d["t"])
-            app.edit_message_media(chat, d["p"][0], InputMediaVideo(
-                str(video), caption=d.get("cv", ""), duration=d.get("d", 0),
-                supports_streaming=True, file_name=f"{name}.mp4"))
-            light = make_light(video)
-            app.edit_message_media(chat, d["p"][1], InputMediaVideo(
-                str(light), caption=d.get("c3", ""), duration=d.get("d", 0),
-                supports_streaming=True, file_name=f"{name} 360.mp4"))
-            d["vf"] = 1
+            if not d.get("v3"):
+                app.edit_message_media(chat, d["p"][1], InputMediaVideo(
+                    str(light), caption=d.get("c3", ""), duration=d.get("d", 0),
+                    supports_streaming=True, file_name=f"{name} 360.mp4"))
+                d["v3"] = 1
+            if video:
+                app.edit_message_media(chat, d["p"][0], InputMediaVideo(
+                    str(video), caption=d.get("cv", ""), duration=d.get("d", 0),
+                    supports_streaming=True, file_name=f"{name}.mp4"))
+                d["vf"] = 1
             write_index(st)
             save_state(st)
             push_state("مُلئ الفيديو: " + d["t"][:60])
@@ -403,7 +429,7 @@ def main():
             vid = v["id"]
             print("بدء:", vid, v["title"])
             try:
-                video, audio, info = download(vid)
+                video, light, audio, info = download_best(vid)
                 title = (info.get("title") or v["title"]).strip()
                 dur = int(info.get("duration") or v["duration"] or 0)
                 text = transcribe(audio)
@@ -425,10 +451,12 @@ def main():
                 m4a = WORK / f"{name}.m4a"
                 audio.rename(m4a)
                 cap360 = cap_v.replace("🎬", "🎬 360 |", 1)
-                light = make_light(video)
                 # 1) الفيديو 1080  2) الفيديو 360  3) الصوتية  4) التفريغ — كلها معاً
-                m1 = app.send_video(chat, str(video), caption=cap_v, duration=dur,
-                                    supports_streaming=True, file_name=f"{name}.mp4")
+                if video:
+                    m1 = app.send_video(chat, str(video), caption=cap_v, duration=dur,
+                                        supports_streaming=True, file_name=f"{name}.mp4")
+                else:  # لا 1080 الآن: صورة «قريباً» تُستبدل بالفيديو لاحقاً
+                    m1 = app.send_photo(chat, "assets/ph1080.jpg", caption=cap_v)
                 m2 = app.send_video(chat, str(light), caption=cap360, duration=dur,
                                     supports_streaming=True, file_name=f"{name} 360.mp4")
                 # 3) الصوتية
@@ -448,7 +476,7 @@ def main():
                 st["done"][vid] = {"t": title, "msgs": [m1.id, m2.id, m3.id], "l": light_id,
                                    "c": cname, "g": course_tags + t_tags, "d": dur,
                                    "k": keywords(title + " " + text),
-                                   "p": [m1.id, m2_id], "vf": 1, "cv": cap_v, "c3": cap360}
+                                   "p": [m1.id, m2_id], "vf": 1 if video else 0, "v3": 1, "cv": cap_v, "c3": cap360}
                 write_index(st)
                 st["failed"].pop(vid, None)
                 sent += 1
