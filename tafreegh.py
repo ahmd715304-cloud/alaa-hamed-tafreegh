@@ -13,6 +13,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+import difflib
+import urllib.request
+import xml.etree.ElementTree as ET
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -182,6 +185,79 @@ def download(vid):
     return video, audio, info
 
 
+# ---------- بودكاست الشيخ (يُنزَّل منه الصوت بلا حظر يوتيوب) ----------
+PODCAST_RSS = "https://anchor.fm/s/1022903e4/podcast/rss"
+
+
+def tnorm(s):
+    s = re.sub(r"[إأآٱ]", "ا", s or "").replace("ة", "ه").replace("ى", "ي")
+    return "".join(ch for ch in s if ("\u0621" <= ch <= "\u064a") or ch.isdigit())
+
+
+def hms(s):
+    try:
+        parts = [int(float(p)) for p in str(s).split(":")]
+    except ValueError:
+        return 0
+    t = 0
+    for p in parts:
+        t = t * 60 + p
+    return t
+
+
+def podcast_items():
+    try:
+        raw = urllib.request.urlopen(PODCAST_RSS, timeout=90).read()
+        root = ET.fromstring(raw)
+    except Exception as e:  # noqa
+        print("تعذّر قراءة البودكاست:", e)
+        return []
+    ns = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+    out = []
+    for it in root.iter("item"):
+        enc = it.find("enclosure")
+        if enc is None or not enc.get("url"):
+            continue
+        t = it.findtext("title") or ""
+        out.append({"n": tnorm(t), "d": hms(it.findtext(ns + "duration") or ""), "u": enc.get("url")})
+    print("حلقات البودكاست:", len(out))
+    return out
+
+
+def podcast_match(items, title, dur):
+    n = tnorm(title)
+    if len(n) < 8:
+        return None
+    best, br = None, 0.0
+    for it in items:
+        if dur and it["d"] and abs(it["d"] - dur) > max(120, dur * 0.04):
+            continue
+        dn, di = re.findall(r"\d+", n), re.findall(r"\d+", it["n"])
+        if dn and di and dn[-1] != di[-1]:
+            continue  # رقم الحلقة مختلف
+        r = 1.0 if it["n"] == n else difflib.SequenceMatcher(None, n, it["n"]).ratio()
+        if r > br:
+            best, br = it, r
+    need = 0.85 if dur else 0.93
+    return best if br >= need else None
+
+
+def download_pod(url):
+    WORK.mkdir(parents=True, exist_ok=True)
+    src = WORK / "pod.mp3"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=600) as r, open(src, "wb") as f:
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+    audio = WORK / "audio.m4a"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+                    "-vn", "-c:a", "aac", "-b:a", "64k", str(audio)], check=True)
+    return audio
+
+
 def download_best(vid):
     """1080 إن أمكن (ومعه نسخة 360)، وإلا 360 وحدها، ويبقى مكان 1080 صورةً حتى يُملأ لاحقاً."""
     try:
@@ -264,6 +340,8 @@ def write_index(st):
     names = [o[0] for o in st.get("order", [])]
     items, used = [], set()
     for vid, d in st["done"].items():
+        if d.get("ph"):
+            continue  # لا صوت ولا تفريغ بعد
         m = d.get("msgs") or [0, 0, 0]
         cs = course_list(st, vid)
         ci, n = -1, 0
@@ -327,7 +405,8 @@ def tg_client():
     utils.get_peer_type = lambda p: ("user" if p >= 0 else "channel" if str(p).startswith("-100") else "chat")
     return Client("tafreegh", api_id=int(os.environ["TG_API_ID"]),
                   api_hash=os.environ["TG_API_HASH"],
-                  bot_token=os.environ["TAFREEGH_BOT_TOKEN"], in_memory=True)
+                  bot_token=os.environ["TAFREEGH_BOT_TOKEN"], in_memory=True,
+                  sleep_threshold=300)
 
 
 def course_list(st, vid):
@@ -364,15 +443,33 @@ def push_state(msg):
 
 
 def fill(app, chat, st):
-    from pyrogram.types import InputMediaVideo
-    todo = [(vid, d) for vid, d in st["done"].items() if d.get("p") and not d.get("vf")]
+    from pyrogram.types import InputMediaVideo, InputMediaAudio, InputMediaDocument
+    todo = [(vid, d) for vid, d in st["done"].items()
+            if d.get("p") and (not d.get("vf") or d.get("ph"))]
     print("أماكن فيديو تنتظر الملء:", len(todo))
     for vid, d in todo:
         if time.time() - START > TIME_BUDGET:
             break
         try:
-            video, light, audio, info = download_best(vid)
+            try:
+                video, light, audio, info = download_best(vid)
+            except Exception as e:  # noqa
+                print("يوتيوب لا يسمح الآن، يُكمل الملء لاحقاً:", e)
+                break
             name = safe_name(d["t"])
+            if d.get("ph"):  # الصوت والتفريغ كانا صورتين «قريباً»
+                text = transcribe(audio)
+                m4a = WORK / f"{name}.m4a"
+                audio.rename(m4a)
+                txt = WORK / f"{name}.txt"
+                txt.write_text(d.get("hd", d["t"] + "\n\n") + text + "\n", encoding="utf-8")
+                app.edit_message_media(chat, d["msgs"][1], InputMediaAudio(
+                    str(m4a), caption=d.get("ca", ""), duration=d.get("d", 0),
+                    title=d["t"][:60], performer="الشيخ علاء حامد", file_name=f"{name}.m4a"))
+                app.edit_message_media(chat, d["msgs"][2], InputMediaDocument(
+                    str(txt), caption=d.get("ct", ""), file_name=f"{name}.txt"))
+                d["k"] = keywords(d["t"] + " " + text)
+                d["ph"] = 0
             if not d.get("v3"):
                 app.edit_message_media(chat, d["p"][1], InputMediaVideo(
                     str(light), caption=d.get("c3", ""), duration=d.get("d", 0),
@@ -412,6 +509,12 @@ def main():
     refresh_courses(st)
     save_state(st)
     vids = all_videos()
+    if vids:
+        st["vids"] = vids
+    else:
+        vids = st.get("vids", [])
+    pods = podcast_items()
+    yt_ok = True
     print(f"عدد فيديوهات القناة: {len(vids)} — المُرسَل: {len(st['done'])}")
     queue = pick_next(st, vids)
     if not queue:
@@ -429,10 +532,27 @@ def main():
             vid = v["id"]
             print("بدء:", vid, v["title"])
             try:
-                video, light, audio, info = download_best(vid)
+                # المصدر: يوتيوب أولاً، ثم البودكاست (صوت)، وإلا أماكن «قريباً» لكل شيء
+                video = light = audio = None
+                info, mode = {}, "ph"
+                if yt_ok:
+                    try:
+                        video, light, audio, info = download_best(vid)
+                        mode = "yt"
+                    except Exception as e:  # noqa
+                        print("يوتيوب لا يسمح الآن:", e)
+                        yt_ok = False
+                        subprocess.run(["rm", "-rf", str(WORK)])
+                if mode == "ph":
+                    pm = podcast_match(pods, v["title"], v["duration"])
+                    if pm:
+                        audio = download_pod(pm["u"])
+                        mode = "pod"
+                print("المصدر:", mode)
+                WORK.mkdir(parents=True, exist_ok=True)
                 title = (info.get("title") or v["title"]).strip()
                 dur = int(info.get("duration") or v["duration"] or 0)
-                text = transcribe(audio)
+                text = transcribe(audio) if audio else ""
                 courses = course_list(st, vid)
                 course_tags = [tag(c[0]) for c in courses]
                 t_tags = topic_tags(title, text, dur)
@@ -447,9 +567,12 @@ def main():
                          "رابط الأصل: https://www.youtube.com/watch?v=" + vid,
                          "تفريغ آلي قد يقع فيه خطأ، والمرجع هو التسجيل.",
                          " ".join(course_tags + t_tags), "", "─" * 20, ""]
-                txt.write_text("\n".join(head) + text + "\n", encoding="utf-8")
+                hd = "\n".join(head)
+                txt.write_text(hd + text + "\n", encoding="utf-8")
                 m4a = WORK / f"{name}.m4a"
-                audio.rename(m4a)
+                if audio:
+                    audio.rename(m4a)
+                cap_t = f"📝 تفريغ: {title}\n" + " ".join(course_tags + t_tags)[:900]
                 cap360 = cap_v.replace("🎬", "🎬 360 |", 1)
                 # 1) الفيديو 1080  2) الفيديو 360  3) الصوتية  4) التفريغ — كلها معاً
                 if video:
@@ -457,16 +580,20 @@ def main():
                                         supports_streaming=True, file_name=f"{name}.mp4")
                 else:  # لا 1080 الآن: صورة «قريباً» تُستبدل بالفيديو لاحقاً
                     m1 = app.send_photo(chat, "assets/ph1080.jpg", caption=cap_v)
-                m2 = app.send_video(chat, str(light), caption=cap360, duration=dur,
-                                    supports_streaming=True, file_name=f"{name} 360.mp4")
-                # 3) الصوتية
-                m3 = app.send_audio(chat, str(m4a), caption=cap, duration=dur,
-                                    title=title[:60], performer="الشيخ علاء حامد",
-                                    file_name=f"{name}.m4a")
-                # 4) التفريغ
-                m4 = app.send_document(chat, str(txt), caption=f"📝 تفريغ: {title}\n"
-                                       + " ".join(course_tags + t_tags)[:900],
-                                       file_name=f"{name}.txt")
+                if light:
+                    m2 = app.send_video(chat, str(light), caption=cap360, duration=dur,
+                                        supports_streaming=True, file_name=f"{name} 360.mp4")
+                else:
+                    m2 = app.send_photo(chat, "assets/ph360.jpg", caption=cap360)
+                if audio:
+                    # 3) الصوتية  4) التفريغ
+                    m3 = app.send_audio(chat, str(m4a), caption=cap, duration=dur,
+                                        title=title[:60], performer="الشيخ علاء حامد",
+                                        file_name=f"{name}.m4a")
+                    m4 = app.send_document(chat, str(txt), caption=cap_t, file_name=f"{name}.txt")
+                else:  # لا صوت بعد: مكانان «قريباً» يُملآن لاحقاً، فيبقى الترتيب
+                    m3 = app.send_photo(chat, "assets/ph_audio.jpg", caption=cap)
+                    m4 = app.send_photo(chat, "assets/ph_txt.jpg", caption=cap_t)
                 light_id = 0
                 m1 = type("M", (), {"id": m1.id})
                 m2_id = m2.id
@@ -476,7 +603,9 @@ def main():
                 st["done"][vid] = {"t": title, "msgs": [m1.id, m2.id, m3.id], "l": light_id,
                                    "c": cname, "g": course_tags + t_tags, "d": dur,
                                    "k": keywords(title + " " + text),
-                                   "p": [m1.id, m2_id], "vf": 1 if video else 0, "v3": 1, "cv": cap_v, "c3": cap360}
+                                   "p": [m1.id, m2_id], "vf": 1 if video else 0, "v3": 1 if light else 0,
+                                   "ph": 0 if audio else 1, "src": mode, "cv": cap_v, "c3": cap360,
+                                   "ca": cap, "ct": cap_t, **({} if audio else {"hd": hd})}
                 write_index(st)
                 st["failed"].pop(vid, None)
                 sent += 1
@@ -493,7 +622,7 @@ def main():
             finally:
                 save_state(st)
                 subprocess.run(["rm", "-rf", str(WORK)])
-                time.sleep(5)
+                time.sleep(12)  # لا نُكثر الرسائل على تليجرام
     finally:
         app.stop()
 
