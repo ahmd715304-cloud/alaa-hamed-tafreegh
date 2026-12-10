@@ -494,6 +494,9 @@ def main():
     chat = os.environ["TAFREEGH_CHAT"]
     chat = int(chat) if chat.lstrip("-").isdigit() else chat
     st = load_state()
+    if not st.get("reset_failed_2"):  # أخطاء أيام الحظر لا تُغيّر الترتيب
+        st["failed"] = {}
+        st["reset_failed_2"] = 1
     if os.environ.get("FILL") == "1":
         app = tg_client()
         app.start()
