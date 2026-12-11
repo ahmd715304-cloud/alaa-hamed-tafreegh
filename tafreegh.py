@@ -543,7 +543,10 @@ def fix_titles(app, chat, st, vids):
             print("تعذّر تعديل العنوان:", vid, e)
 
 
-def fill(app, chat, st, fqm=None):
+_TRIED = set()  # دروس قديمة جُرّب ملؤها في هذا التشغيل
+
+
+def fill(app, chat, st, fqm=None, limit=0):
     from pyrogram.types import InputMediaVideo, InputMediaAudio, InputMediaDocument
     # أولاً: أماكن الصوت والتفريغ «قريباً» تُملأ من موقع «فقيه» (بلا يوتيوب)
     fq_todo = [(vid, d) for vid, d in st["done"].items()
@@ -584,11 +587,14 @@ def fill(app, chat, st, fqm=None):
             subprocess.run(["rm", "-rf", str(WORK)])
             time.sleep(5)
     todo = [(vid, d) for vid, d in st["done"].items()
-            if d.get("p") and (not d.get("vf") or d.get("ph"))]
+            if d.get("p") and (not d.get("vf") or d.get("ph")) and vid not in _TRIED]
     print("أماكن فيديو تنتظر الملء:", len(todo))
+    n = 0
     for vid, d in todo:
-        if time.time() - START > TIME_BUDGET:
+        if time.time() - START > TIME_BUDGET or (limit and n >= limit):
             break
+        _TRIED.add(vid)
+        n += 1
         try:
             try:
                 video, light, audio, info = download_best(vid)
@@ -668,7 +674,7 @@ def main():
     app = tg_client()
     app.start()
     fix_titles(app, chat, st, vids)  # ما نزل بالإنجليزي يُعدَّل إلى العربي
-    fill(app, chat, st, fqm)  # الدروس القديمة: يُملأ مكان الفيديو أولاً
+    fill(app, chat, st, fqm, limit=1)  # بالتناوب: درس قديم يُعدَّل، ثم درس جديد يُرسل، وهكذا
     sent = 0
     fails_in_row = 0
     try:
@@ -775,6 +781,8 @@ def main():
                 save_state(st)
                 subprocess.run(["rm", "-rf", str(WORK)])
                 time.sleep(12)  # لا نُكثر الرسائل على تليجرام
+            fill(app, chat, st, fqm, limit=1)  # ثم يُعدَّل درس قديم مكانه
+        fill(app, chat, st, fqm)  # ما بقي من الوقت يُكمَل به تعديل القديمة
     finally:
         app.stop()
 
