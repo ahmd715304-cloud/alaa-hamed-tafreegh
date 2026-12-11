@@ -85,9 +85,23 @@ def ytdlp_args():
          "--extractor-args", "youtube:lang=ar", "--add-headers", "Accept-Language:ar",
          # تمهّل بين الطلبات حتى لا يظن يوتيوب أنه روبوت فيحظر الحساب
          "--sleep-requests", "2", "--sleep-interval", "60", "--max-sleep-interval", "150"]
-    if Path("cookies.txt").exists():
-        a += ["--cookies", "cookies.txt"]
+    if COOKIES:
+        a += ["--cookies", COOKIES[_CK[0]]]
     return a
+
+
+# ملفات دخول يوتيوب من حسابات مختلفة: إذا حُظر واحد انتقلنا إلى الذي بعده
+COOKIES = [f for f in ("cookies.txt", "cookies2.txt", "cookies3.txt", "cookies4.txt",
+                       "cookies5.txt") if Path(f).exists() and Path(f).stat().st_size]
+_CK = [0]
+
+
+def next_cookie():
+    if _CK[0] + 1 < len(COOKIES):
+        _CK[0] += 1
+        print("حُظر ملف الدخول، ننتقل إلى الملف رقم", _CK[0] + 1)
+        return True
+    return False
 
 
 def yt_blocked():
@@ -96,6 +110,14 @@ def yt_blocked():
                                        "https://www.youtube.com/watch?v=8Qr2fvU-jYs"],
                        capture_output=True, text=True)
     return r.returncode != 0 or "ERROR" in (r.stderr or "")
+
+
+def yt_ok_now():
+    """يوتيوب متاح الآن؟ إن حُظر ملف الدخول الحالي جرّبنا التالي، فإن حُظرت كلها توقفنا."""
+    while yt_blocked():
+        if not next_cookie():
+            return False
+    return True
 
 
 def list_json(url):
@@ -632,7 +654,9 @@ def fill(app, chat, st, fqm=None, limit=0):
                 video, light, audio, info = download_best(vid)
             except Exception as e:  # noqa
                 print("يوتيوب لا يسمح الآن، يُكمل الملء لاحقاً:", e)
-                break
+                if not yt_ok_now():
+                    break
+                continue
             name = safe_name(d["t"])
             if d.get("ph"):  # الصوت والتفريغ كانا صورتين «قريباً»
                 if not d.get("tt"):
@@ -729,9 +753,15 @@ def main():
                     except Exception as e:  # noqa
                         print("يوتيوب لا يسمح الآن:", e)
                         subprocess.run(["rm", "-rf", str(WORK)])
-                        if yt_blocked():  # حظر عام: لا تُرسل صور «قريباً»، ويُعاد في التشغيل القادم
+                        if not yt_ok_now():  # حُظرت ملفات الدخول كلها: لا صور «قريباً»، ويُعاد في التشغيل القادم
                             print("يوتيوب يحظر الآن: يتوقف الإرسال حتى يُجدَّد ملف الدخول")
                             break
+                        try:  # أعد المحاولة بملف الدخول الصالح
+                            video, light, audio, info = download_best(vid)
+                            mode = "yt"
+                        except Exception as e2:  # noqa
+                            print("هذا الدرس وحده لا يُنزَّل من يوتيوب:", e2)
+                            subprocess.run(["rm", "-rf", str(WORK)])
                 if mode == "ph" and vid in fqm and fq_same(fqm[vid], v["duration"]):  # موقع «فقيه»: الصوت والتفريغ بمعرّف يوتيوب نفسه
                     audio, ftext = faqieh_get(fqm[vid])
                     if audio or ftext:
