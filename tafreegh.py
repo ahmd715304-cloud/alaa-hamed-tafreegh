@@ -368,6 +368,27 @@ def download_audio(vid):
     return audio, info
 
 
+def vmeta(p: Path) -> dict:
+    """العرض والارتفاع وصورة مصغّرة، ليظهر الفيديو في تليجرام بمقاس يوتيوب نفسه بلا ضغط."""
+    kw = {}
+    try:
+        o = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=width,height", "-of", "json", str(p)],
+                           capture_output=True, text=True).stdout
+        v = json.loads(o)["streams"][0]
+        kw = {"width": int(v["width"]), "height": int(v["height"])}
+    except Exception as e:  # noqa
+        print("تعذّر قياس الفيديو:", e)
+    th = p.with_suffix(".jpg")
+    for ss in ("5", "0"):
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", ss, "-i", str(p),
+                        "-frames:v", "1", "-vf", "scale=320:-2", str(th)])
+        if th.exists() and th.stat().st_size:
+            kw["thumb"] = str(th)
+            break
+    return kw
+
+
 def make_light(video: Path) -> Path:
     """نسخة خفيفة 360 للبوت (يختارها من يريد توفير البيانات)."""
     out = WORK / "video360.mp4"
@@ -587,7 +608,8 @@ def fill(app, chat, st, fqm=None, limit=0):
             subprocess.run(["rm", "-rf", str(WORK)])
             time.sleep(5)
     todo = [(vid, d) for vid, d in st["done"].items()
-            if d.get("p") and (not d.get("vf") or d.get("ph")) and vid not in _TRIED]
+            if d.get("p") and (not d.get("vf") or d.get("ph") or not d.get("wh"))
+            and vid not in _TRIED]
     print("أماكن فيديو تنتظر الملء:", len(todo))
     n = 0
     for vid, d in todo:
@@ -617,18 +639,19 @@ def fill(app, chat, st, fqm=None, limit=0):
                     str(m4a), caption=d.get("ca", ""), duration=d.get("d", 0),
                     title=d["t"][:60], performer="الشيخ علاء حامد"))
                 d["ph"] = 0
-            if not d.get("v3"):
+            if not d.get("v3") or not d.get("wh"):  # «wh»: أُرسل بمقاس يوتيوب الصحيح
                 light = light.rename(WORK / f"{name} 360.mp4")  # اسم الملف يظهر في تليجرام
                 app.edit_message_media(chat, d["p"][1], InputMediaVideo(
                     str(light), caption=d.get("c3", ""), duration=d.get("d", 0),
-                    supports_streaming=True))
+                    supports_streaming=True, **vmeta(light)))
                 d["v3"] = 1
             if video:
                 video = video.rename(WORK / f"{name}.mp4")
                 app.edit_message_media(chat, d["p"][0], InputMediaVideo(
                     str(video), caption=d.get("cv", ""), duration=d.get("d", 0),
-                    supports_streaming=True))
+                    supports_streaming=True, **vmeta(video)))
                 d["vf"] = 1
+            d["wh"] = 1
             write_index(st)
             save_state(st)
             push_state("مُلئ الفيديو: " + d["t"][:60])
@@ -735,12 +758,14 @@ def main():
                 # 1) الفيديو 1080  2) الفيديو 360  3) الصوتية  4) التفريغ — كلها معاً
                 if video:
                     m1 = app.send_video(chat, str(video), caption=cap_v, duration=dur,
-                                        supports_streaming=True, file_name=f"{name}.mp4")
+                                        supports_streaming=True, file_name=f"{name}.mp4",
+                                        **vmeta(video))
                 else:  # لا 1080 الآن: صورة «قريباً» تُستبدل بالفيديو لاحقاً
                     m1 = app.send_photo(chat, "assets/ph1080.jpg", caption=cap_v)
                 if light:
                     m2 = app.send_video(chat, str(light), caption=cap360, duration=dur,
-                                        supports_streaming=True, file_name=f"{name} 360.mp4")
+                                        supports_streaming=True, file_name=f"{name} 360.mp4",
+                                        **vmeta(light))
                 else:
                     m2 = app.send_photo(chat, "assets/ph360.jpg", caption=cap360)
                 # 3) الصوتية  4) التفريغ — وما لم يوجد بعدُ مكانه صورة «قريباً» تُملأ لاحقاً
@@ -764,7 +789,7 @@ def main():
                                    "c": cname, "g": course_tags + t_tags, "d": dur,
                                    "k": keywords(title + " " + text),
                                    "p": [m1.id, m2_id], "vf": 1 if video else 0, "v3": 1 if light else 0,
-                                   "ph": 0 if audio else 1, "tt": 1 if text else 0, "src": mode, "cv": cap_v, "c3": cap360,
+                                   "ph": 0 if audio else 1, "tt": 1 if text else 0, "wh": 1, "src": mode, "cv": cap_v, "c3": cap360,
                                    "ca": cap, "ct": cap_t, **({} if audio else {"hd": hd})}
                 write_index(st)
                 st["failed"].pop(vid, None)
