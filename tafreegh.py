@@ -84,7 +84,7 @@ def ytdlp_args():
     a = ["yt-dlp", "--no-warnings", "--ignore-errors",
          "--extractor-args", "youtube:lang=ar", "--add-headers", "Accept-Language:ar",
          # تمهّل بين الطلبات حتى لا يظن يوتيوب أنه روبوت فيحظر الحساب
-         "--sleep-requests", "1", "--sleep-interval", "20", "--max-sleep-interval", "60"]
+         "--sleep-requests", "2", "--sleep-interval", "60", "--max-sleep-interval", "150"]
     if Path("cookies.txt").exists():
         a += ["--cookies", "cookies.txt"]
     return a
