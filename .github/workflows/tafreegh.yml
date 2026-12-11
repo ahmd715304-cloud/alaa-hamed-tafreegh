@@ -42,8 +42,16 @@ jobs:
       - name: كوكيز يوتيوب (اختياري)
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
+          YT_COOKIES_2: ${{ secrets.YT_COOKIES_2 }}
+          YT_COOKIES_3: ${{ secrets.YT_COOKIES_3 }}
+          YT_COOKIES_4: ${{ secrets.YT_COOKIES_4 }}
+          YT_COOKIES_5: ${{ secrets.YT_COOKIES_5 }}
         run: |
           if [ -n "$YT_COOKIES" ]; then printf '%s' "$YT_COOKIES" > cookies.txt; fi
+          if [ -n "$YT_COOKIES_2" ]; then printf '%s' "$YT_COOKIES_2" > cookies2.txt; fi
+          if [ -n "$YT_COOKIES_3" ]; then printf '%s' "$YT_COOKIES_3" > cookies3.txt; fi
+          if [ -n "$YT_COOKIES_4" ]; then printf '%s' "$YT_COOKIES_4" > cookies4.txt; fi
+          if [ -n "$YT_COOKIES_5" ]; then printf '%s' "$YT_COOKIES_5" > cookies5.txt; fi
       - name: هوية الحفظ
         run: |
           git config user.name "ahmd715304-cloud"
@@ -62,7 +70,7 @@ jobs:
       - name: حفظ السجل فقط
         if: always()
         run: |
-          rm -f cookies.txt
+          rm -f cookies*.txt
           git add state.json index.json || true
           git diff --cached --quiet || git commit -m "تحديث سجل التفريغات"
           for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 3; done || true
