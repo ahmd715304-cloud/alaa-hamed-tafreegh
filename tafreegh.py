@@ -563,7 +563,7 @@ def fill(app, chat, st, fqm=None, limit=0):
                 txt = WORK / f"{name}.txt"
                 txt.write_text(d.get("hd", d["t"] + "\n\n") + text + "\n", encoding="utf-8")
                 app.edit_message_media(chat, d["msgs"][2], InputMediaDocument(
-                    str(txt), caption=d.get("ct", "")[:1024], file_name=f"{name}.txt"))
+                    str(txt), caption=d.get("ct", "")[:1024]))
                 d["tt"] = 1
                 d["k"] = keywords(d["t"] + " " + text)
                 time.sleep(3)
@@ -572,7 +572,7 @@ def fill(app, chat, st, fqm=None, limit=0):
                 audio.rename(m4a)
                 app.edit_message_media(chat, d["msgs"][1], InputMediaAudio(
                     str(m4a), caption=d.get("ca", "")[:1024], duration=d.get("d", 0),
-                    title=d["t"][:60], performer="الشيخ علاء حامد", file_name=f"{name}.m4a"))
+                    title=d["t"][:60], performer="الشيخ علاء حامد"))
                 d["ph"] = 0
             if not audio and not text:
                 d["fqx"] = 1  # لا شيء في «فقيه» لهذا الدرس
@@ -608,24 +608,26 @@ def fill(app, chat, st, fqm=None, limit=0):
                     txt = WORK / f"{name}.txt"
                     txt.write_text(d.get("hd", d["t"] + "\n\n") + text + "\n", encoding="utf-8")
                     app.edit_message_media(chat, d["msgs"][2], InputMediaDocument(
-                        str(txt), caption=d.get("ct", ""), file_name=f"{name}.txt"))
+                        str(txt), caption=d.get("ct", "")))
                     d["k"] = keywords(d["t"] + " " + text)
                     d["tt"] = 1
                 m4a = WORK / f"{name}.m4a"
                 audio.rename(m4a)
                 app.edit_message_media(chat, d["msgs"][1], InputMediaAudio(
                     str(m4a), caption=d.get("ca", ""), duration=d.get("d", 0),
-                    title=d["t"][:60], performer="الشيخ علاء حامد", file_name=f"{name}.m4a"))
+                    title=d["t"][:60], performer="الشيخ علاء حامد"))
                 d["ph"] = 0
             if not d.get("v3"):
+                light = light.rename(WORK / f"{name} 360.mp4")  # اسم الملف يظهر في تليجرام
                 app.edit_message_media(chat, d["p"][1], InputMediaVideo(
                     str(light), caption=d.get("c3", ""), duration=d.get("d", 0),
-                    supports_streaming=True, file_name=f"{name} 360.mp4"))
+                    supports_streaming=True))
                 d["v3"] = 1
             if video:
+                video = video.rename(WORK / f"{name}.mp4")
                 app.edit_message_media(chat, d["p"][0], InputMediaVideo(
                     str(video), caption=d.get("cv", ""), duration=d.get("d", 0),
-                    supports_streaming=True, file_name=f"{name}.mp4"))
+                    supports_streaming=True))
                 d["vf"] = 1
             write_index(st)
             save_state(st)
