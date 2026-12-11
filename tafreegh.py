@@ -232,8 +232,8 @@ def podcast_match(items, title, dur):
         return None
     best, br = None, 0.0
     for it in items:
-        if dur and it["d"] and abs(it["d"] - dur) > max(120, dur * 0.04):
-            continue
+        if not dur or not it["d"] or abs(it["d"] - dur) > 30:
+            continue  # لا يُؤخذ إلا إن كانت المدة نفس مدة يوتيوب (فرق ثوانٍ فقط)
         dn, di = re.findall(r"\d+", n), re.findall(r"\d+", it["n"])
         if dn and di and dn[-1] != di[-1]:
             continue  # رقم الحلقة مختلف
@@ -284,6 +284,12 @@ def faqieh_map():
         print("تعذّر «فقيه»:", e)
     print("دروس «فقيه»:", len(out))
     return out
+
+
+def fq_same(m, dur):
+    """نفس درس يوتيوب: نفس المعرّف، ونفس المدة (فرق ثوانٍ فقط)."""
+    fd = int(m.get("duration") or 0)
+    return bool(dur and fd and abs(fd - int(dur)) <= 30)
 
 
 def faqieh_get(m):
@@ -541,7 +547,8 @@ def fill(app, chat, st, fqm=None):
     from pyrogram.types import InputMediaVideo, InputMediaAudio, InputMediaDocument
     # أولاً: أماكن الصوت والتفريغ «قريباً» تُملأ من موقع «فقيه» (بلا يوتيوب)
     fq_todo = [(vid, d) for vid, d in st["done"].items()
-               if d.get("ph") and fqm and vid in fqm and not d.get("fqx")]
+               if d.get("ph") and fqm and vid in fqm and not d.get("fqx")
+               and fq_same(fqm[vid], d.get("d", 0))]
     print("أماكن صوت/تفريغ تُملأ من «فقيه»:", len(fq_todo))
     for vid, d in fq_todo:
         if time.time() - START > TIME_BUDGET:
@@ -682,7 +689,7 @@ def main():
                         print("يوتيوب لا يسمح الآن:", e)
                         yt_ok = False
                         subprocess.run(["rm", "-rf", str(WORK)])
-                if mode == "ph" and vid in fqm:  # موقع «فقيه»: الصوت والتفريغ بمعرّف يوتيوب نفسه
+                if mode == "ph" and vid in fqm and fq_same(fqm[vid], v["duration"]):  # موقع «فقيه»: الصوت والتفريغ بمعرّف يوتيوب نفسه
                     audio, ftext = faqieh_get(fqm[vid])
                     if audio or ftext:
                         mode = "fq"
