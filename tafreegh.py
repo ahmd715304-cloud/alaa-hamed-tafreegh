@@ -82,10 +82,20 @@ def save_state(st):
 def ytdlp_args():
     # العناوين بالعربية الأصلية دائماً، لا ترجمة يوتيوب الإنجليزية
     a = ["yt-dlp", "--no-warnings", "--ignore-errors",
-         "--extractor-args", "youtube:lang=ar", "--add-headers", "Accept-Language:ar"]
+         "--extractor-args", "youtube:lang=ar", "--add-headers", "Accept-Language:ar",
+         # تمهّل بين الطلبات حتى لا يظن يوتيوب أنه روبوت فيحظر الحساب
+         "--sleep-requests", "1", "--sleep-interval", "20", "--max-sleep-interval", "60"]
     if Path("cookies.txt").exists():
         a += ["--cookies", "cookies.txt"]
     return a
+
+
+def yt_blocked():
+    """هل يوتيوب يحظر الآن؟ نجرّب درساً معروفاً: إن فشل هو أيضاً فالحظر عام لا خاص بهذا الدرس."""
+    r = subprocess.run(ytdlp_args() + ["--simulate", "-f", "b",
+                                       "https://www.youtube.com/watch?v=8Qr2fvU-jYs"],
+                       capture_output=True, text=True)
+    return r.returncode != 0 or "ERROR" in (r.stderr or "")
 
 
 def list_json(url):
@@ -718,8 +728,10 @@ def main():
                         mode = "yt"
                     except Exception as e:  # noqa
                         print("يوتيوب لا يسمح الآن:", e)
-                        yt_ok = False
                         subprocess.run(["rm", "-rf", str(WORK)])
+                        if yt_blocked():  # حظر عام: لا تُرسل صور «قريباً»، ويُعاد في التشغيل القادم
+                            print("يوتيوب يحظر الآن: يتوقف الإرسال حتى يُجدَّد ملف الدخول")
+                            break
                 if mode == "ph" and vid in fqm and fq_same(fqm[vid], v["duration"]):  # موقع «فقيه»: الصوت والتفريغ بمعرّف يوتيوب نفسه
                     audio, ftext = faqieh_get(fqm[vid])
                     if audio or ftext:
