@@ -387,9 +387,13 @@ def bot_dl(vid):
     subprocess.run(["rm", "-rf", str(WORK)])
     WORK.mkdir(parents=True, exist_ok=True)
     sent = c.send_message(DL_BOT, "https://youtu.be/" + vid)
-    t0, clicked, joined = time.time(), False, False
+    t0, clicked, joined, resent, last = time.time(), False, False, False, ""
     while time.time() - t0 < 900:
         time.sleep(8)
+        if not resent and time.time() - t0 > 300:  # لم يرد البوت: أعد الرابط مرة واحدة
+            resent = True
+            sent = c.send_message(DL_BOT, "https://youtu.be/" + vid)
+            clicked = False
         for m in c.get_chat_history(DL_BOT, limit=6):
             if m.id <= sent.id or m.outgoing:
                 continue
@@ -424,7 +428,15 @@ def bot_dl(vid):
                 sent = c.send_message(DL_BOT, "https://youtu.be/" + vid)
                 t0, clicked = time.time(), False
                 break
-            if "subscribe" in txt or "problem" in txt or "incorrect" in txt or "limit" in txt:
+            if txt:
+                last = (m.text or m.caption or "")[:200]
+            if "problem" in txt and not resent:  # «حدثت مشكلة»: أعد الرابط مرة واحدة
+                resent = True
+                time.sleep(20)
+                sent = c.send_message(DL_BOT, "https://youtu.be/" + vid)
+                clicked = False
+                break
+            if any(k in txt for k in ("subscribe", "incorrect", "limit", "large", "too big", "too long", "problem")):
                 raise RuntimeError("بوت التنزيل: " + (m.text or m.caption or "")[:200])
             if kb and not clicked:
                 for row in kb:
@@ -435,7 +447,7 @@ def bot_dl(vid):
                                 m.click(b.text)
                             except Exception as e:  # noqa
                                 print("ضغط زر الفيديو:", e)
-    raise RuntimeError("بوت التنزيل لم يرسل الفيديو في الوقت")
+    raise RuntimeError("بوت التنزيل لم يرسل الفيديو في الوقت. آخر رد منه: " + last)
 
 
 def download_best(vid):
@@ -843,15 +855,25 @@ def main():
                     except Exception as e:  # noqa
                         print("يوتيوب لا يسمح الآن:", e)
                         subprocess.run(["rm", "-rf", str(WORK)])
-                        if not yt_ok_now():  # حُظرت ملفات الدخول كلها: لا صور «قريباً»، ويُعاد في التشغيل القادم
+                        if _YT_DEAD[0] and USER_SESSION:
+                            # بوت التنزيل لم يعطِ هذا الدرس: يُعاد في التشغيلين القادمين،
+                            # فإن تكرّر أُرسل بأماكن «قريباً» حتى لا يقف الترتيب عنده
+                            if st["failed"].get(vid, 0) < 2:
+                                st["failed"][vid] = st["failed"].get(vid, 0) + 1
+                                save_state(st)
+                                print("بوت التنزيل لم يعطِ هذا الدرس الآن، يُعاد لاحقاً")
+                                break
+                            print("هذا الدرس وحده لا يُنزَّل من البوت:", vid)
+                        elif not yt_ok_now():  # حُظرت ملفات الدخول كلها: لا صور «قريباً»، ويُعاد في التشغيل القادم
                             print("يوتيوب يحظر الآن: يتوقف الإرسال حتى يُجدَّد ملف الدخول")
                             break
-                        try:  # أعد المحاولة بملف الدخول الصالح
-                            video, light, audio, info = download_best(vid)
-                            mode = "yt"
-                        except Exception as e2:  # noqa
-                            print("هذا الدرس وحده لا يُنزَّل من يوتيوب:", e2)
-                            subprocess.run(["rm", "-rf", str(WORK)])
+                        else:
+                            try:  # أعد المحاولة بملف الدخول الصالح
+                                video, light, audio, info = download_best(vid)
+                                mode = "yt"
+                            except Exception as e2:  # noqa
+                                print("هذا الدرس وحده لا يُنزَّل من يوتيوب:", e2)
+                                subprocess.run(["rm", "-rf", str(WORK)])
                 if mode == "ph" and vid in fqm and fq_same(fqm[vid], v["duration"]):  # موقع «فقيه»: الصوت والتفريغ بمعرّف يوتيوب نفسه
                     audio, ftext = faqieh_get(fqm[vid])
                     if audio or ftext:
