@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import time
+import random
 from pathlib import Path
 import difflib
 import urllib.request
@@ -359,28 +360,93 @@ def faqieh_get(m):
     return audio, text
 
 
-def download_best(vid):
-    """1080 إن أمكن (ومعه نسخة 360)، وإلا 360 وحدها، ويبقى مكان 1080 صورةً حتى يُملأ لاحقاً."""
-    try:
-        video, audio, info = download(vid)
-        return video, make_light(video), audio, info
-    except Exception as e:  # noqa
-        print("لا 1080، نجرّب 360:", vid, e)
+_YT_DEAD = [False]  # يوتيوب يحظر خوادمنا الآن؟ عندها نأخذ 360 والصوت من بوت التنزيل
+DL_BOT = os.environ.get("DL_BOT", "u_cbot")
+USER_SESSION = os.environ.get("TG_USER_SESSION", "")
+_UC = [None]
+
+
+def user_client():
+    """الحساب الثاني في تليجرام (لا الحساب الأساسي): هو وحده يكلّم بوت التنزيل."""
+    if not USER_SESSION:
+        return None
+    if _UC[0] is None:
+        from pyrogram import Client
+        c = Client("dl_user", api_id=int(os.environ["TG_API_ID"]), api_hash=os.environ["TG_API_HASH"],
+                   session_string=USER_SESSION, in_memory=True, no_updates=True)
+        c.start()
+        _UC[0] = c
+    return _UC[0]
+
+
+def bot_dl(vid):
+    """فيديو 360 من بوت التنزيل عبر الحساب الثاني، ومنه الصوت؛ ومكان 1080 يبقى «قريباً»."""
+    c = user_client()
+    if not c:
+        raise RuntimeError("لا حساب ثانٍ لبوت التنزيل")
     subprocess.run(["rm", "-rf", str(WORK)])
     WORK.mkdir(parents=True, exist_ok=True)
-    url = "https://www.youtube.com/watch?v=" + vid
-    light = WORK / "video360.mp4"
-    r = subprocess.run(ytdlp_args() + ["-f", "bv*[height<=360]+ba/b[height<=360]/worst",
-                                       "--merge-output-format", "mp4",
-                                       "-o", str(WORK / "video360.%(ext)s"),
-                                       "--write-info-json", url])
-    if r.returncode != 0 or not light.exists():
-        raise RuntimeError("تعذّر تنزيل الفيديو ولو بجودة 360")
-    info = json.loads((WORK / "video360.info.json").read_text(encoding="utf-8"))
-    audio = WORK / "audio.m4a"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(light),
-                    "-vn", "-c:a", "aac", "-b:a", "64k", str(audio)], check=True)
-    return None, light, audio, info
+    sent = c.send_message(DL_BOT, "https://youtu.be/" + vid)
+    t0, clicked = time.time(), False
+    while time.time() - t0 < 900:
+        time.sleep(8)
+        for m in c.get_chat_history(DL_BOT, limit=6):
+            if m.id <= sent.id or m.outgoing:
+                continue
+            doc = m.document if (m.document and (m.document.mime_type or "").startswith("video")) else None
+            if m.video or doc:
+                light = Path(c.download_media(m, file_name=str(WORK / "video360.mp4")))
+                audio = WORK / "audio.m4a"
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(light),
+                                "-vn", "-c:a", "aac", "-b:a", "64k", str(audio)], check=True)
+                print("نزل من بوت التنزيل:", vid)
+                time.sleep(random.randint(60, 120))  # تمهّل حتى لا يُقيَّد الحساب الثاني
+                return None, light, audio, {}
+            txt = (m.text or m.caption or "").lower()
+            if "subscribe" in txt or "problem" in txt or "incorrect" in txt or "limit" in txt:
+                raise RuntimeError("بوت التنزيل: " + (m.text or m.caption or "")[:200])
+            kb = getattr(m.reply_markup, "inline_keyboard", None) if m.reply_markup else None
+            if kb and not clicked:
+                for row in kb:
+                    for b in row:
+                        if "video" in (b.text or "").lower():
+                            clicked = True
+                            try:
+                                m.click(b.text)
+                            except Exception as e:  # noqa
+                                print("ضغط زر الفيديو:", e)
+    raise RuntimeError("بوت التنزيل لم يرسل الفيديو في الوقت")
+
+
+def download_best(vid):
+    """1080 إن أمكن (ومعه نسخة 360)، وإلا 360 وحدها، ويبقى مكان 1080 صورةً حتى يُملأ لاحقاً.
+    وإن كان يوتيوب يحظر خوادمنا أخذنا 360 والصوت من بوت التنزيل."""
+    if not _YT_DEAD[0]:
+        try:
+            video, audio, info = download(vid)
+            return video, make_light(video), audio, info
+        except Exception as e:  # noqa
+            print("لا 1080، نجرّب 360:", vid, e)
+        subprocess.run(["rm", "-rf", str(WORK)])
+        WORK.mkdir(parents=True, exist_ok=True)
+        url = "https://www.youtube.com/watch?v=" + vid
+        light = WORK / "video360.mp4"
+        r = subprocess.run(ytdlp_args() + ["-f", "bv*[height<=360]+ba/b[height<=360]/worst",
+                                           "--merge-output-format", "mp4",
+                                           "-o", str(WORK / "video360.%(ext)s"),
+                                           "--write-info-json", url])
+        if r.returncode == 0 and light.exists():
+            info = json.loads((WORK / "video360.info.json").read_text(encoding="utf-8"))
+            audio = WORK / "audio.m4a"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(light),
+                            "-vn", "-c:a", "aac", "-b:a", "64k", str(audio)], check=True)
+            return None, light, audio, info
+        if USER_SESSION and not yt_ok_now():
+            _YT_DEAD[0] = True
+            print("يوتيوب يحظر: ننتقل إلى بوت التنزيل")
+    if USER_SESSION:
+        return bot_dl(vid)
+    raise RuntimeError("تعذّر تنزيل الفيديو ولو بجودة 360")
 
 
 def download_audio(vid):
@@ -640,7 +706,8 @@ def fill(app, chat, st, fqm=None, limit=0):
             subprocess.run(["rm", "-rf", str(WORK)])
             time.sleep(5)
     todo = [(vid, d) for vid, d in st["done"].items()
-            if d.get("p") and (not d.get("vf") or d.get("ph") or not d.get("wh"))
+            if d.get("p") and (d.get("ph") or not d.get("wh") or not d.get("v3")
+                               or (not d.get("vf") and not _YT_DEAD[0]))
             and vid not in _TRIED]
     print("أماكن فيديو تنتظر الملء:", len(todo))
     n = 0
@@ -724,6 +791,9 @@ def main():
         vids = st.get("vids", [])
     pods = podcast_items()
     fqm = faqieh_map()
+    if USER_SESSION:
+        _YT_DEAD[0] = not yt_ok_now()
+        print("يوتيوب:", "محظور، فالتنزيل من بوت التنزيل" if _YT_DEAD[0] else "يعمل")
     yt_ok = True
     print(f"عدد فيديوهات القناة: {len(vids)} — المُرسَل: {len(st['done'])}")
     queue = pick_next(st, vids)
