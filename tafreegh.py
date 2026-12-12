@@ -362,7 +362,7 @@ def faqieh_get(m):
 
 _YT_DEAD = [False]  # يوتيوب يحظر خوادمنا الآن؟ عندها نأخذ 360 والصوت من بوت التنزيل
 DL_BOT = os.environ.get("DL_BOT", "u_cbot")
-USER_SESSION = os.environ.get("TG_USER_SESSION", "")
+USER_SESSION = "".join(os.environ.get("TG_USER_SESSION", "").split()).strip("'\"")
 _UC = [None]
 
 
