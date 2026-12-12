@@ -61,6 +61,8 @@ jobs:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TAFREEGH_BOT_TOKEN: ${{ secrets.TAFREEGH_BOT_TOKEN }}
+          TG_USER_SESSION: ${{ secrets.TG_USER_SESSION }}
+          DL_BOT: "u_cbot"
           TAFREEGH_CHAT: "-1005663442549"
           STORE_CHAT: "-1006007609385"
           FILL: ${{ inputs.fill && '1' || '0' }}
