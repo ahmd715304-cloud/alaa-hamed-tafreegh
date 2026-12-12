@@ -387,7 +387,7 @@ def bot_dl(vid):
     subprocess.run(["rm", "-rf", str(WORK)])
     WORK.mkdir(parents=True, exist_ok=True)
     sent = c.send_message(DL_BOT, "https://youtu.be/" + vid)
-    t0, clicked = time.time(), False
+    t0, clicked, joined = time.time(), False, False
     while time.time() - t0 < 900:
         time.sleep(8)
         for m in c.get_chat_history(DL_BOT, limit=6):
@@ -403,9 +403,29 @@ def bot_dl(vid):
                 time.sleep(random.randint(60, 120))  # تمهّل حتى لا يُقيَّد الحساب الثاني
                 return None, light, audio, {}
             txt = (m.text or m.caption or "").lower()
+            kb = getattr(m.reply_markup, "inline_keyboard", None) if m.reply_markup else None
+            if "subscribe" in txt and not joined:
+                # البوت يشترط الاشتراك في قناتيه: يشترك الحساب الثاني وحده ثم يعيد الطلب
+                joined = True
+                refs = re.findall(r"@([A-Za-z0-9_]{4,})", m.text or m.caption or "")
+                for row in (kb or []):
+                    for b in row:
+                        u = getattr(b, "url", None) or ""
+                        if "t.me/" in u:
+                            refs.append(u)
+                for ref in refs:
+                    try:
+                        c.join_chat(ref)
+                        print("اشترك الحساب الثاني في:", ref)
+                    except Exception as e:  # noqa
+                        print("تعذّر الاشتراك:", ref, e)
+                    time.sleep(3)
+                time.sleep(5)
+                sent = c.send_message(DL_BOT, "https://youtu.be/" + vid)
+                t0, clicked = time.time(), False
+                break
             if "subscribe" in txt or "problem" in txt or "incorrect" in txt or "limit" in txt:
                 raise RuntimeError("بوت التنزيل: " + (m.text or m.caption or "")[:200])
-            kb = getattr(m.reply_markup, "inline_keyboard", None) if m.reply_markup else None
             if kb and not clicked:
                 for row in kb:
                     for b in row:
